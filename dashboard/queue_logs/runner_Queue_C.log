@@ -1,0 +1,917 @@
+=== Queue runner started 2026-03-24T15:35:24.141824 | queue_id=f7eeb48c ===
+OSR Queue Runner - queue_id=f7eeb48c - 4320 experiments.
+============================================================
+
+>>> Experiment 1/4320: method=none dataset=mnist known=0,2,4,6,8 seed=1
+Centralized OSR: dataset=mnist, method=none, known_classes=[0, 2, 4, 6, 8]
+Loading MNIST data...
+datadir: H:\OpenSetRecognition_By_Siddiqui\data
+MNIST data loaded.
+
+Epoch [1/20] Loss: 0.2170
+
+Epoch [2/20] Loss: 0.0537
+
+Epoch [3/20] Loss: 0.0325
+
+Epoch [4/20] Loss: 0.0237
+
+Epoch [5/20] Loss: 0.0177
+  Val @ 5: known=99.49% unknown=97.97% | 1_minus_max: auroc=0.9697 oscr=0.9725 | BLS=2.21% EVT=65.53%
+
+Epoch [6/20] Loss: 0.0141
+
+Epoch [7/20] Loss: 0.0112
+
+Epoch [8/20] Loss: 0.0105
+
+Epoch [9/20] Loss: 0.0092
+
+Epoch [10/20] Loss: 0.0088
+  Val @ 10: known=99.57% unknown=97.95% | 1_minus_max: auroc=0.9653 oscr=0.9684 | BLS=2.86% EVT=59.66%
+
+Epoch [11/20] Loss: 0.0067
+
+Epoch [12/20] Loss: 0.0056
+
+Epoch [13/20] Loss: 0.0072
+
+Epoch [14/20] Loss: 0.0057
+
+Epoch [15/20] Loss: 0.0058
+  Val @ 15: known=99.59% unknown=97.30% | 1_minus_max: auroc=0.9653 oscr=0.9658 | BLS=10.47% EVT=62.81%
+
+Epoch [16/20] Loss: 0.0042
+
+Epoch [17/20] Loss: 0.0035
+
+Epoch [18/20] Loss: 0.0048
+
+Epoch [19/20] Loss: 0.0047
+
+Epoch [20/20] Loss: 0.0030
+  Val @ 20: known=99.65% unknown=94.21% | 1_minus_max: auroc=0.9546 oscr=0.9640 | BLS=8.53% EVT=58.71%
+Centralized OSR run complete.
+  Known-class accuracy: 99.65%
+  Unknown-class accuracy (rejection): 94.21%
+  AUROC (1_minus_max): 0.9546
+  FPR95 (1_minus_max): 0.1793
+  AUPR-in: 0.9496  AUPR-out: 0.9548
+  OSCR (1_minus_max): 0.9640
+Results saved to H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adam\epochs_20\hparams\bs_16__lr_0.0001__wd_1e-05__mom_0.1__grid_2 (JSON, confusion matrix, graphs, model: H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adam\epochs_20\hparams\bs_16__lr_0.0001__wd_1e-05__mom_0.1__grid_2\model_weights\model_seed_1.pt)
+
+>>> Experiment 2/4320: method=none dataset=mnist known=0,2,4,6,8 seed=1
+Centralized OSR: dataset=mnist, method=none, known_classes=[0, 2, 4, 6, 8]
+Loading MNIST data...
+datadir: H:\OpenSetRecognition_By_Siddiqui\data
+MNIST data loaded.
+
+Epoch [1/20] Loss: 0.2170
+
+Epoch [2/20] Loss: 0.0537
+
+Epoch [3/20] Loss: 0.0329
+
+Epoch [4/20] Loss: 0.0239
+
+Epoch [5/20] Loss: 0.0177
+  Val @ 5: known=99.61% unknown=97.34% | 1_minus_max: auroc=0.9719 oscr=0.9755 | BLS=9.11% EVT=65.61%
+
+Epoch [6/20] Loss: 0.0140
+
+Epoch [7/20] Loss: 0.0113
+
+Epoch [8/20] Loss: 0.0109
+
+Epoch [9/20] Loss: 0.0094
+
+Epoch [10/20] Loss: 0.0089
+  Val @ 10: known=99.47% unknown=98.62% | 1_minus_max: auroc=0.9645 oscr=0.9708 | BLS=10.68% EVT=58.61%
+
+Epoch [11/20] Loss: 0.0070
+
+Epoch [12/20] Loss: 0.0057
+
+Epoch [13/20] Loss: 0.0064
+
+Epoch [14/20] Loss: 0.0052
+
+Epoch [15/20] Loss: 0.0056
+  Val @ 15: known=99.57% unknown=92.18% | 1_minus_max: auroc=0.9489 oscr=0.9547 | BLS=4.49% EVT=58.38%
+
+Epoch [16/20] Loss: 0.0045
+
+Epoch [17/20] Loss: 0.0045
+
+Epoch [18/20] Loss: 0.0053
+
+Epoch [19/20] Loss: 0.0051
+
+Epoch [20/20] Loss: 0.0034
+  Val @ 20: known=99.57% unknown=88.10% | 1_minus_max: auroc=0.9407 oscr=0.9547 | BLS=1.83% EVT=60.84%
+Centralized OSR run complete.
+  Known-class accuracy: 99.57%
+  Unknown-class accuracy (rejection): 88.10%
+  AUROC (1_minus_max): 0.9407
+  FPR95 (1_minus_max): 0.2044
+  AUPR-in: 0.9234  AUPR-out: 0.9477
+  OSCR (1_minus_max): 0.9547
+Results saved to H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adam\epochs_20\hparams\bs_16__lr_0.0001__wd_1e-05__mom_0.9__grid_2 (JSON, confusion matrix, graphs, model: H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adam\epochs_20\hparams\bs_16__lr_0.0001__wd_1e-05__mom_0.9__grid_2\model_weights\model_seed_1.pt)
+
+>>> Experiment 3/4320: method=none dataset=mnist known=0,2,4,6,8 seed=1
+Centralized OSR: dataset=mnist, method=none, known_classes=[0, 2, 4, 6, 8]
+Loading MNIST data...
+datadir: H:\OpenSetRecognition_By_Siddiqui\data
+MNIST data loaded.
+
+Epoch [1/20] Loss: 0.2168
+
+Epoch [2/20] Loss: 0.0535
+
+Epoch [3/20] Loss: 0.0325
+
+Epoch [4/20] Loss: 0.0238
+
+Epoch [5/20] Loss: 0.0178
+  Val @ 5: known=99.49% unknown=95.39% | 1_minus_max: auroc=0.9657 oscr=0.9698 | BLS=9.30% EVT=66.28%
+
+Epoch [6/20] Loss: 0.0140
+
+Epoch [7/20] Loss: 0.0110
+
+Epoch [8/20] Loss: 0.0113
+
+Epoch [9/20] Loss: 0.0096
+
+Epoch [10/20] Loss: 0.0087
+  Val @ 10: known=99.51% unknown=99.11% | 1_minus_max: auroc=0.9624 oscr=0.9684 | BLS=4.51% EVT=55.95%
+
+Epoch [11/20] Loss: 0.0069
+
+Epoch [12/20] Loss: 0.0063
+
+Epoch [13/20] Loss: 0.0068
+
+Epoch [14/20] Loss: 0.0056
+
+Epoch [15/20] Loss: 0.0057
+  Val @ 15: known=99.53% unknown=96.02% | 1_minus_max: auroc=0.9612 oscr=0.9642 | BLS=11.59% EVT=63.46%
+
+Epoch [16/20] Loss: 0.0043
+
+Epoch [17/20] Loss: 0.0038
+
+Epoch [18/20] Loss: 0.0053
+
+Epoch [19/20] Loss: 0.0046
+
+Epoch [20/20] Loss: 0.0035
+  Val @ 20: known=99.63% unknown=94.25% | 1_minus_max: auroc=0.9498 oscr=0.9649 | BLS=14.68% EVT=55.50%
+Centralized OSR run complete.
+  Known-class accuracy: 99.63%
+  Unknown-class accuracy (rejection): 94.25%
+  AUROC (1_minus_max): 0.9498
+  FPR95 (1_minus_max): 0.1931
+  AUPR-in: 0.9440  AUPR-out: 0.9501
+  OSCR (1_minus_max): 0.9649
+Results saved to H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adamw\epochs_20\hparams\bs_16__lr_0.0001__wd_1e-05__mom_0.1__grid_2 (JSON, confusion matrix, graphs, model: H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adamw\epochs_20\hparams\bs_16__lr_0.0001__wd_1e-05__mom_0.1__grid_2\model_weights\model_seed_1.pt)
+
+>>> Experiment 4/4320: method=none dataset=mnist known=0,2,4,6,8 seed=1
+Centralized OSR: dataset=mnist, method=none, known_classes=[0, 2, 4, 6, 8]
+Loading MNIST data...
+datadir: H:\OpenSetRecognition_By_Siddiqui\data
+MNIST data loaded.
+
+Epoch [1/20] Loss: 0.2168
+
+Epoch [2/20] Loss: 0.0534
+
+Epoch [3/20] Loss: 0.0324
+
+Epoch [4/20] Loss: 0.0242
+
+Epoch [5/20] Loss: 0.0176
+  Val @ 5: known=99.41% unknown=97.52% | 1_minus_max: auroc=0.9685 oscr=0.9714 | BLS=2.07% EVT=64.35%
+
+Epoch [6/20] Loss: 0.0141
+
+Epoch [7/20] Loss: 0.0110
+
+Epoch [8/20] Loss: 0.0107
+
+Epoch [9/20] Loss: 0.0094
+
+Epoch [10/20] Loss: 0.0086
+  Val @ 10: known=99.59% unknown=96.37% | 1_minus_max: auroc=0.9680 oscr=0.9712 | BLS=9.87% EVT=63.95%
+
+Epoch [11/20] Loss: 0.0072
+
+Epoch [12/20] Loss: 0.0062
+
+Epoch [13/20] Loss: 0.0066
+
+Epoch [14/20] Loss: 0.0056
+
+Epoch [15/20] Loss: 0.0055
+  Val @ 15: known=99.55% unknown=97.14% | 1_minus_max: auroc=0.9579 oscr=0.9617 | BLS=7.94% EVT=53.49%
+
+Epoch [16/20] Loss: 0.0048
+
+Epoch [17/20] Loss: 0.0044
+
+Epoch [18/20] Loss: 0.0040
+
+Epoch [19/20] Loss: 0.0051
+
+Epoch [20/20] Loss: 0.0028
+  Val @ 20: known=99.59% unknown=92.31% | 1_minus_max: auroc=0.9608 oscr=0.9671 | BLS=2.84% EVT=67.23%
+Centralized OSR run complete.
+  Known-class accuracy: 99.59%
+  Unknown-class accuracy (rejection): 92.31%
+  AUROC (1_minus_max): 0.9608
+  FPR95 (1_minus_max): 0.1421
+  AUPR-in: 0.9558  AUPR-out: 0.9598
+  OSCR (1_minus_max): 0.9671
+Results saved to H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adamw\epochs_20\hparams\bs_16__lr_0.0001__wd_1e-05__mom_0.9__grid_2 (JSON, confusion matrix, graphs, model: H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adamw\epochs_20\hparams\bs_16__lr_0.0001__wd_1e-05__mom_0.9__grid_2\model_weights\model_seed_1.pt)
+
+>>> Experiment 5/4320: method=none dataset=mnist known=0,2,4,6,8 seed=1
+Centralized OSR: dataset=mnist, method=none, known_classes=[0, 2, 4, 6, 8]
+Loading MNIST data...
+datadir: H:\OpenSetRecognition_By_Siddiqui\data
+MNIST data loaded.
+
+Epoch [1/20] Loss: 1.1115
+
+Epoch [2/20] Loss: 0.6278
+
+Epoch [3/20] Loss: 0.4564
+
+Epoch [4/20] Loss: 0.3702
+
+Epoch [5/20] Loss: 0.3170
+  Val @ 5: known=96.67% unknown=98.66% | 1_minus_max: auroc=0.8781 oscr=0.8863 | BLS=0.00% EVT=18.94%
+
+Epoch [6/20] Loss: 0.2780
+
+Epoch [7/20] Loss: 0.2486
+
+Epoch [8/20] Loss: 0.2284
+
+Epoch [9/20] Loss: 0.2087
+
+Epoch [10/20] Loss: 0.1982
+  Val @ 10: known=98.13% unknown=99.53% | 1_minus_max: auroc=0.9049 oscr=0.9205 | BLS=0.16% EVT=24.87%
+
+Epoch [11/20] Loss: 0.1810
+
+Epoch [12/20] Loss: 0.1699
+
+Epoch [13/20] Loss: 0.1652
+
+Epoch [14/20] Loss: 0.1553
+
+Epoch [15/20] Loss: 0.1493
+  Val @ 15: known=98.11% unknown=95.92% | 1_minus_max: auroc=0.9179 oscr=0.9225 | BLS=0.02% EVT=33.46%
+
+Epoch [16/20] Loss: 0.1414
+
+Epoch [17/20] Loss: 0.1352
+
+Epoch [18/20] Loss: 0.1320
+
+Epoch [19/20] Loss: 0.1298
+
+Epoch [20/20] Loss: 0.1221
+  Val @ 20: known=98.66% unknown=97.65% | 1_minus_max: auroc=0.9235 oscr=0.9379 | BLS=0.08% EVT=34.79%
+Centralized OSR run complete.
+  Known-class accuracy: 98.66%
+  Unknown-class accuracy (rejection): 97.65%
+  AUROC (1_minus_max): 0.9235
+  FPR95 (1_minus_max): 0.4296
+  AUPR-in: 0.9277  AUPR-out: 0.9116
+  OSCR (1_minus_max): 0.9379
+Results saved to H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\sgd\epochs_20\hparams\bs_16__lr_0.0001__wd_1e-05__mom_0.1__grid_2 (JSON, confusion matrix, graphs, model: H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\sgd\epochs_20\hparams\bs_16__lr_0.0001__wd_1e-05__mom_0.1__grid_2\model_weights\model_seed_1.pt)
+
+>>> Experiment 6/4320: method=none dataset=mnist known=0,2,4,6,8 seed=1
+Centralized OSR: dataset=mnist, method=none, known_classes=[0, 2, 4, 6, 8]
+Loading MNIST data...
+datadir: H:\OpenSetRecognition_By_Siddiqui\data
+MNIST data loaded.
+
+Epoch [1/20] Loss: 0.4388
+
+Epoch [2/20] Loss: 0.1586
+
+Epoch [3/20] Loss: 0.1118
+
+Epoch [4/20] Loss: 0.0896
+
+Epoch [5/20] Loss: 0.0772
+  Val @ 5: known=99.01% unknown=87.31% | 1_minus_max: auroc=0.9202 oscr=0.9398 | BLS=0.75% EVT=43.04%
+
+Epoch [6/20] Loss: 0.0670
+
+Epoch [7/20] Loss: 0.0593
+
+Epoch [8/20] Loss: 0.0536
+
+Epoch [9/20] Loss: 0.0481
+
+Epoch [10/20] Loss: 0.0459
+  Val @ 10: known=99.37% unknown=92.75% | 1_minus_max: auroc=0.9353 oscr=0.9548 | BLS=0.04% EVT=50.22%
+
+Epoch [11/20] Loss: 0.0404
+
+Epoch [12/20] Loss: 0.0376
+
+Epoch [13/20] Loss: 0.0359
+
+Epoch [14/20] Loss: 0.0348
+
+Epoch [15/20] Loss: 0.0328
+  Val @ 15: known=99.37% unknown=93.40% | 1_minus_max: auroc=0.9572 oscr=0.9613 | BLS=0.89% EVT=60.76%
+
+Epoch [16/20] Loss: 0.0302
+
+Epoch [17/20] Loss: 0.0276
+
+Epoch [18/20] Loss: 0.0273
+
+Epoch [19/20] Loss: 0.0272
+
+Epoch [20/20] Loss: 0.0233
+  Val @ 20: known=99.45% unknown=95.90% | 1_minus_max: auroc=0.9619 oscr=0.9689 | BLS=0.59% EVT=65.53%
+Centralized OSR run complete.
+  Known-class accuracy: 99.45%
+  Unknown-class accuracy (rejection): 95.90%
+  AUROC (1_minus_max): 0.9619
+  FPR95 (1_minus_max): 0.1831
+  AUPR-in: 0.9610  AUPR-out: 0.9584
+  OSCR (1_minus_max): 0.9689
+Results saved to H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\sgd\epochs_20\hparams\bs_16__lr_0.0001__wd_1e-05__mom_0.9__grid_2 (JSON, confusion matrix, graphs, model: H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\sgd\epochs_20\hparams\bs_16__lr_0.0001__wd_1e-05__mom_0.9__grid_2\model_weights\model_seed_1.pt)
+
+>>> Experiment 7/4320: method=none dataset=mnist known=0,2,4,6,8 seed=1
+Centralized OSR: dataset=mnist, method=none, known_classes=[0, 2, 4, 6, 8]
+Loading MNIST data...
+datadir: H:\OpenSetRecognition_By_Siddiqui\data
+MNIST data loaded.
+
+Epoch [1/20] Loss: 0.0799
+
+Epoch [2/20] Loss: 0.0323
+
+Epoch [3/20] Loss: 0.0235
+
+Epoch [4/20] Loss: 0.0201
+
+Epoch [5/20] Loss: 0.0154
+  Val @ 5: known=99.55% unknown=95.53% | 1_minus_max: auroc=0.9443 oscr=0.9473 | BLS=1.73% EVT=43.04%
+
+Epoch [6/20] Loss: 0.0131
+
+Epoch [7/20] Loss: 0.0108
+
+Epoch [8/20] Loss: 0.0118
+
+Epoch [9/20] Loss: 0.0091
+
+Epoch [10/20] Loss: 0.0091
+  Val @ 10: known=99.65% unknown=92.63% | 1_minus_max: auroc=0.9595 oscr=0.9648 | BLS=2.60% EVT=59.48%
+
+Epoch [11/20] Loss: 0.0078
+
+Epoch [12/20] Loss: 0.0079
+
+Epoch [13/20] Loss: 0.0059
+
+Epoch [14/20] Loss: 0.0068
+
+Epoch [15/20] Loss: 0.0063
+  Val @ 15: known=99.59% unknown=81.53% | 1_minus_max: auroc=0.9704 oscr=0.9713 | BLS=8.30% EVT=66.63%
+
+Epoch [16/20] Loss: 0.0062
+
+Epoch [17/20] Loss: 0.0045
+
+Epoch [18/20] Loss: 0.0054
+
+Epoch [19/20] Loss: 0.0052
+
+Epoch [20/20] Loss: 0.0036
+  Val @ 20: known=99.68% unknown=84.15% | 1_minus_max: auroc=0.9541 oscr=0.9666 | BLS=14.25% EVT=63.20%
+Centralized OSR run complete.
+  Known-class accuracy: 99.68%
+  Unknown-class accuracy (rejection): 84.15%
+  AUROC (1_minus_max): 0.9541
+  FPR95 (1_minus_max): 0.1717
+  AUPR-in: 0.9457  AUPR-out: 0.9594
+  OSCR (1_minus_max): 0.9666
+Results saved to H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adam\epochs_20\hparams\bs_16__lr_0.001__wd_1e-05__mom_0.1__grid_2 (JSON, confusion matrix, graphs, model: H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adam\epochs_20\hparams\bs_16__lr_0.001__wd_1e-05__mom_0.1__grid_2\model_weights\model_seed_1.pt)
+
+>>> Experiment 8/4320: method=none dataset=mnist known=0,2,4,6,8 seed=1
+Centralized OSR: dataset=mnist, method=none, known_classes=[0, 2, 4, 6, 8]
+Loading MNIST data...
+datadir: H:\OpenSetRecognition_By_Siddiqui\data
+MNIST data loaded.
+
+Epoch [1/20] Loss: 0.0799
+
+Epoch [2/20] Loss: 0.0321
+
+Epoch [3/20] Loss: 0.0225
+
+Epoch [4/20] Loss: 0.0194
+
+Epoch [5/20] Loss: 0.0156
+  Val @ 5: known=99.65% unknown=96.24% | 1_minus_max: auroc=0.9694 oscr=0.9731 | BLS=8.38% EVT=61.37%
+
+Epoch [6/20] Loss: 0.0131
+
+Epoch [7/20] Loss: 0.0103
+
+Epoch [8/20] Loss: 0.0119
+
+Epoch [9/20] Loss: 0.0092
+
+Epoch [10/20] Loss: 0.0085
+  Val @ 10: known=99.72% unknown=89.87% | 1_minus_max: auroc=0.9562 oscr=0.9731 | BLS=5.83% EVT=52.96%
+
+Epoch [11/20] Loss: 0.0070
+
+Epoch [12/20] Loss: 0.0075
+
+Epoch [13/20] Loss: 0.0064
+
+Epoch [14/20] Loss: 0.0067
+
+Epoch [15/20] Loss: 0.0054
+  Val @ 15: known=99.74% unknown=96.37% | 1_minus_max: auroc=0.9643 oscr=0.9686 | BLS=7.69% EVT=66.12%
+
+Epoch [16/20] Loss: 0.0066
+
+Epoch [17/20] Loss: 0.0054
+
+Epoch [18/20] Loss: 0.0051
+
+Epoch [19/20] Loss: 0.0055
+
+Epoch [20/20] Loss: 0.0038
+  Val @ 20: known=99.63% unknown=73.37% | 1_minus_max: auroc=0.9410 oscr=0.9373 | BLS=4.59% EVT=55.48%
+Centralized OSR run complete.
+  Known-class accuracy: 99.63%
+  Unknown-class accuracy (rejection): 73.37%
+  AUROC (1_minus_max): 0.9410
+  FPR95 (1_minus_max): 0.2397
+  AUPR-in: 0.9350  AUPR-out: 0.9461
+  OSCR (1_minus_max): 0.9373
+Results saved to H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adam\epochs_20\hparams\bs_16__lr_0.001__wd_1e-05__mom_0.9__grid_2 (JSON, confusion matrix, graphs, model: H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adam\epochs_20\hparams\bs_16__lr_0.001__wd_1e-05__mom_0.9__grid_2\model_weights\model_seed_1.pt)
+
+>>> Experiment 9/4320: method=none dataset=mnist known=0,2,4,6,8 seed=1
+Centralized OSR: dataset=mnist, method=none, known_classes=[0, 2, 4, 6, 8]
+Loading MNIST data...
+datadir: H:\OpenSetRecognition_By_Siddiqui\data
+MNIST data loaded.
+
+Epoch [1/20] Loss: 0.0805
+
+Epoch [2/20] Loss: 0.0319
+
+Epoch [3/20] Loss: 0.0238
+
+Epoch [4/20] Loss: 0.0203
+
+Epoch [5/20] Loss: 0.0148
+  Val @ 5: known=99.57% unknown=94.90% | 1_minus_max: auroc=0.9551 oscr=0.9654 | BLS=8.95% EVT=52.17%
+
+Epoch [6/20] Loss: 0.0131
+
+Epoch [7/20] Loss: 0.0120
+
+Epoch [8/20] Loss: 0.0104
+
+Epoch [9/20] Loss: 0.0084
+
+Epoch [10/20] Loss: 0.0089
+  Val @ 10: known=99.55% unknown=92.43% | 1_minus_max: auroc=0.9607 oscr=0.9670 | BLS=7.59% EVT=55.07%
+
+Epoch [11/20] Loss: 0.0065
+
+Epoch [12/20] Loss: 0.0076
+
+Epoch [13/20] Loss: 0.0054
+
+Epoch [14/20] Loss: 0.0063
+
+Epoch [15/20] Loss: 0.0044
+  Val @ 15: known=99.65% unknown=75.98% | 1_minus_max: auroc=0.9533 oscr=0.9644 | BLS=21.19% EVT=64.17%
+
+Epoch [16/20] Loss: 0.0050
+
+Epoch [17/20] Loss: 0.0042
+
+Epoch [18/20] Loss: 0.0049
+
+Epoch [19/20] Loss: 0.0045
+
+Epoch [20/20] Loss: 0.0039
+  Val @ 20: known=99.61% unknown=79.56% | 1_minus_max: auroc=0.9245 oscr=0.9522 | BLS=5.44% EVT=55.75%
+Centralized OSR run complete.
+  Known-class accuracy: 99.61%
+  Unknown-class accuracy (rejection): 79.56%
+  AUROC (1_minus_max): 0.9245
+  FPR95 (1_minus_max): 0.2708
+  AUPR-in: 0.9077  AUPR-out: 0.9303
+  OSCR (1_minus_max): 0.9522
+Results saved to H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adamw\epochs_20\hparams\bs_16__lr_0.001__wd_1e-05__mom_0.1__grid_2 (JSON, confusion matrix, graphs, model: H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adamw\epochs_20\hparams\bs_16__lr_0.001__wd_1e-05__mom_0.1__grid_2\model_weights\model_seed_1.pt)
+
+>>> Experiment 10/4320: method=none dataset=mnist known=0,2,4,6,8 seed=1
+Centralized OSR: dataset=mnist, method=none, known_classes=[0, 2, 4, 6, 8]
+Loading MNIST data...
+datadir: H:\OpenSetRecognition_By_Siddiqui\data
+MNIST data loaded.
+
+Epoch [1/20] Loss: 0.0805
+
+Epoch [2/20] Loss: 0.0316
+
+Epoch [3/20] Loss: 0.0233
+
+Epoch [4/20] Loss: 0.0198
+
+Epoch [5/20] Loss: 0.0155
+  Val @ 5: known=99.63% unknown=90.22% | 1_minus_max: auroc=0.9682 oscr=0.9710 | BLS=5.77% EVT=67.76%
+
+Epoch [6/20] Loss: 0.0119
+
+Epoch [7/20] Loss: 0.0107
+
+Epoch [8/20] Loss: 0.0113
+
+Epoch [9/20] Loss: 0.0098
+
+Epoch [10/20] Loss: 0.0082
+  Val @ 10: known=99.51% unknown=97.58% | 1_minus_max: auroc=0.9667 oscr=0.9689 | BLS=7.78% EVT=57.15%
+
+Epoch [11/20] Loss: 0.0066
+
+Epoch [12/20] Loss: 0.0067
+
+Epoch [13/20] Loss: 0.0061
+
+Epoch [14/20] Loss: 0.0059
+
+Epoch [15/20] Loss: 0.0055
+  Val @ 15: known=99.65% unknown=77.65% | 1_minus_max: auroc=0.9608 oscr=0.9721 | BLS=13.40% EVT=61.51%
+
+Epoch [16/20] Loss: 0.0043
+
+Epoch [17/20] Loss: 0.0046
+
+Epoch [18/20] Loss: 0.0052
+
+Epoch [19/20] Loss: 0.0041
+
+Epoch [20/20] Loss: 0.0030
+  Val @ 20: known=99.72% unknown=80.86% | 1_minus_max: auroc=0.9627 oscr=0.9641 | BLS=12.26% EVT=71.86%
+Centralized OSR run complete.
+  Known-class accuracy: 99.72%
+  Unknown-class accuracy (rejection): 80.86%
+  AUROC (1_minus_max): 0.9627
+  FPR95 (1_minus_max): 0.1393
+  AUPR-in: 0.9571  AUPR-out: 0.9647
+  OSCR (1_minus_max): 0.9641
+Results saved to H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adamw\epochs_20\hparams\bs_16__lr_0.001__wd_1e-05__mom_0.9__grid_2 (JSON, confusion matrix, graphs, model: H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adamw\epochs_20\hparams\bs_16__lr_0.001__wd_1e-05__mom_0.9__grid_2\model_weights\model_seed_1.pt)
+
+>>> Experiment 11/4320: method=none dataset=mnist known=0,2,4,6,8 seed=1
+Centralized OSR: dataset=mnist, method=none, known_classes=[0, 2, 4, 6, 8]
+Loading MNIST data...
+datadir: H:\OpenSetRecognition_By_Siddiqui\data
+MNIST data loaded.
+
+Epoch [1/20] Loss: 0.4083
+
+Epoch [2/20] Loss: 0.1477
+
+Epoch [3/20] Loss: 0.1041
+
+Epoch [4/20] Loss: 0.0838
+
+Epoch [5/20] Loss: 0.0720
+  Val @ 5: known=99.11% unknown=87.25% | 1_minus_max: auroc=0.9220 oscr=0.9417 | BLS=0.57% EVT=44.88%
+
+Epoch [6/20] Loss: 0.0623
+
+Epoch [7/20] Loss: 0.0551
+
+Epoch [8/20] Loss: 0.0496
+
+Epoch [9/20] Loss: 0.0443
+
+Epoch [10/20] Loss: 0.0423
+  Val @ 10: known=99.33% unknown=93.36% | 1_minus_max: auroc=0.9414 oscr=0.9579 | BLS=1.30% EVT=53.82%
+
+Epoch [11/20] Loss: 0.0373
+
+Epoch [12/20] Loss: 0.0344
+
+Epoch [13/20] Loss: 0.0329
+
+Epoch [14/20] Loss: 0.0319
+
+Epoch [15/20] Loss: 0.0304
+  Val @ 15: known=99.37% unknown=94.30% | 1_minus_max: auroc=0.9595 oscr=0.9622 | BLS=0.22% EVT=62.06%
+
+Epoch [16/20] Loss: 0.0277
+
+Epoch [17/20] Loss: 0.0254
+
+Epoch [18/20] Loss: 0.0252
+
+Epoch [19/20] Loss: 0.0246
+
+Epoch [20/20] Loss: 0.0214
+  Val @ 20: known=99.43% unknown=96.37% | 1_minus_max: auroc=0.9634 oscr=0.9696 | BLS=1.10% EVT=66.83%
+Centralized OSR run complete.
+  Known-class accuracy: 99.43%
+  Unknown-class accuracy (rejection): 96.37%
+  AUROC (1_minus_max): 0.9634
+  FPR95 (1_minus_max): 0.1760
+  AUPR-in: 0.9630  AUPR-out: 0.9593
+  OSCR (1_minus_max): 0.9696
+Results saved to H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\sgd\epochs_20\hparams\bs_16__lr_0.001__wd_1e-05__mom_0.1__grid_2 (JSON, confusion matrix, graphs, model: H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\sgd\epochs_20\hparams\bs_16__lr_0.001__wd_1e-05__mom_0.1__grid_2\model_weights\model_seed_1.pt)
+
+>>> Experiment 12/4320: method=none dataset=mnist known=0,2,4,6,8 seed=1
+Centralized OSR: dataset=mnist, method=none, known_classes=[0, 2, 4, 6, 8]
+Loading MNIST data...
+datadir: H:\OpenSetRecognition_By_Siddiqui\data
+MNIST data loaded.
+
+Epoch [1/20] Loss: 0.1372
+
+Epoch [2/20] Loss: 0.0443
+
+Epoch [3/20] Loss: 0.0306
+
+Epoch [4/20] Loss: 0.0239
+
+Epoch [5/20] Loss: 0.0186
+  Val @ 5: known=99.59% unknown=97.02% | 1_minus_max: auroc=0.9640 oscr=0.9763 | BLS=3.29% EVT=62.93%
+
+Epoch [6/20] Loss: 0.0164
+
+Epoch [7/20] Loss: 0.0128
+
+Epoch [8/20] Loss: 0.0117
+
+Epoch [9/20] Loss: 0.0093
+
+Epoch [10/20] Loss: 0.0087
+  Val @ 10: known=99.63% unknown=98.74% | 1_minus_max: auroc=0.9632 oscr=0.9745 | BLS=11.19% EVT=57.49%
+
+Epoch [11/20] Loss: 0.0077
+
+Epoch [12/20] Loss: 0.0067
+
+Epoch [13/20] Loss: 0.0062
+
+Epoch [14/20] Loss: 0.0059
+
+Epoch [15/20] Loss: 0.0055
+  Val @ 15: known=99.68% unknown=93.14% | 1_minus_max: auroc=0.9513 oscr=0.9615 | BLS=5.28% EVT=56.46%
+
+Epoch [16/20] Loss: 0.0049
+
+Epoch [17/20] Loss: 0.0038
+
+Epoch [18/20] Loss: 0.0046
+
+Epoch [19/20] Loss: 0.0047
+
+Epoch [20/20] Loss: 0.0034
+  Val @ 20: known=99.74% unknown=91.58% | 1_minus_max: auroc=0.9508 oscr=0.9688 | BLS=4.53% EVT=63.87%
+Centralized OSR run complete.
+  Known-class accuracy: 99.74%
+  Unknown-class accuracy (rejection): 91.58%
+  AUROC (1_minus_max): 0.9508
+  FPR95 (1_minus_max): 0.1557
+  AUPR-in: 0.9299  AUPR-out: 0.9562
+  OSCR (1_minus_max): 0.9688
+Results saved to H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\sgd\epochs_20\hparams\bs_16__lr_0.001__wd_1e-05__mom_0.9__grid_2 (JSON, confusion matrix, graphs, model: H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\sgd\epochs_20\hparams\bs_16__lr_0.001__wd_1e-05__mom_0.9__grid_2\model_weights\model_seed_1.pt)
+
+>>> Experiment 13/4320: method=none dataset=mnist known=0,2,4,6,8 seed=1
+Centralized OSR: dataset=mnist, method=none, known_classes=[0, 2, 4, 6, 8]
+Loading MNIST data...
+datadir: H:\OpenSetRecognition_By_Siddiqui\data
+MNIST data loaded.
+
+Epoch [1/20] Loss: 0.0894
+
+Epoch [2/20] Loss: 0.0473
+
+Epoch [3/20] Loss: 0.0397
+
+Epoch [4/20] Loss: 0.0357
+
+Epoch [5/20] Loss: 0.0324
+  Val @ 5: known=99.41% unknown=93.93% | 1_minus_max: auroc=0.9633 oscr=0.9647 | BLS=11.61% EVT=58.10%
+
+Epoch [6/20] Loss: 0.0278
+
+Epoch [7/20] Loss: 0.0284
+
+Epoch [8/20] Loss: 0.0306
+
+Epoch [9/20] Loss: 0.0228
+
+Epoch [10/20] Loss: 0.0272
+  Val @ 10: known=99.33% unknown=91.37% | 1_minus_max: auroc=0.9540 oscr=0.9708 | BLS=6.50% EVT=59.70%
+
+Epoch [11/20] Loss: 0.0218
+
+Epoch [12/20] Loss: 0.0271
+
+Epoch [13/20] Loss: 0.0239
+
+Epoch [14/20] Loss: 0.0204
+
+Epoch [15/20] Loss: 0.0219
+  Val @ 15: known=99.51% unknown=89.53% | 1_minus_max: auroc=0.9195 oscr=0.9458 | BLS=0.65% EVT=40.01%
+
+Epoch [16/20] Loss: 0.0214
+
+Epoch [17/20] Loss: 0.0205
+
+Epoch [18/20] Loss: 0.0216
+
+Epoch [19/20] Loss: 0.0232
+
+Epoch [20/20] Loss: 0.0195
+  Val @ 20: known=98.82% unknown=90.28% | 1_minus_max: auroc=0.8825 oscr=0.8892 | BLS=0.81% EVT=36.22%
+Centralized OSR run complete.
+  Known-class accuracy: 98.82%
+  Unknown-class accuracy (rejection): 90.28%
+  AUROC (1_minus_max): 0.8825
+  FPR95 (1_minus_max): 0.4913
+  AUPR-in: 0.8810  AUPR-out: 0.8830
+  OSCR (1_minus_max): 0.8892
+Results saved to H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adam\epochs_20\hparams\bs_16__lr_0.01__wd_1e-05__mom_0.1__grid_2 (JSON, confusion matrix, graphs, model: H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adam\epochs_20\hparams\bs_16__lr_0.01__wd_1e-05__mom_0.1__grid_2\model_weights\model_seed_1.pt)
+
+>>> Experiment 14/4320: method=none dataset=mnist known=0,2,4,6,8 seed=1
+Centralized OSR: dataset=mnist, method=none, known_classes=[0, 2, 4, 6, 8]
+Loading MNIST data...
+datadir: H:\OpenSetRecognition_By_Siddiqui\data
+MNIST data loaded.
+
+Epoch [1/20] Loss: 0.0894
+
+Epoch [2/20] Loss: 0.0477
+
+Epoch [3/20] Loss: 0.0396
+
+Epoch [4/20] Loss: 0.0351
+
+Epoch [5/20] Loss: 0.0322
+  Val @ 5: known=99.47% unknown=97.12% | 1_minus_max: auroc=0.9539 oscr=0.9531 | BLS=0.87% EVT=44.92%
+
+Epoch [6/20] Loss: 0.0293
+
+Epoch [7/20] Loss: 0.0252
+
+Epoch [8/20] Loss: 0.0282
+
+Epoch [9/20] Loss: 0.0256
+
+Epoch [10/20] Loss: 0.0268
+  Val @ 10: known=99.59% unknown=86.91% | 1_minus_max: auroc=0.9400 oscr=0.9548 | BLS=1.68% EVT=51.60%
+
+Epoch [11/20] Loss: 0.0231
+
+Epoch [12/20] Loss: 0.0234
+
+Epoch [13/20] Loss: 0.0238
+
+Epoch [14/20] Loss: 0.0215
+
+Epoch [15/20] Loss: 0.0230
+  Val @ 15: known=99.43% unknown=73.41% | 1_minus_max: auroc=0.9557 oscr=0.9644 | BLS=4.89% EVT=52.56%
+
+Epoch [16/20] Loss: 0.0206
+
+Epoch [17/20] Loss: 0.0227
+
+Epoch [18/20] Loss: 0.0223
+
+Epoch [19/20] Loss: 0.0217
+
+Epoch [20/20] Loss: 0.0201
+  Val @ 20: known=99.57% unknown=82.56% | 1_minus_max: auroc=0.9097 oscr=0.9431 | BLS=3.94% EVT=45.27%
+Centralized OSR run complete.
+  Known-class accuracy: 99.57%
+  Unknown-class accuracy (rejection): 82.56%
+  AUROC (1_minus_max): 0.9097
+  FPR95 (1_minus_max): 0.3524
+  AUPR-in: 0.9059  AUPR-out: 0.9145
+  OSCR (1_minus_max): 0.9431
+Results saved to H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adam\epochs_20\hparams\bs_16__lr_0.01__wd_1e-05__mom_0.9__grid_2 (JSON, confusion matrix, graphs, model: H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adam\epochs_20\hparams\bs_16__lr_0.01__wd_1e-05__mom_0.9__grid_2\model_weights\model_seed_1.pt)
+
+>>> Experiment 15/4320: method=none dataset=mnist known=0,2,4,6,8 seed=1
+Centralized OSR: dataset=mnist, method=none, known_classes=[0, 2, 4, 6, 8]
+Loading MNIST data...
+datadir: H:\OpenSetRecognition_By_Siddiqui\data
+MNIST data loaded.
+
+Epoch [1/20] Loss: 0.0889
+
+Epoch [2/20] Loss: 0.0420
+
+Epoch [3/20] Loss: 0.0367
+
+Epoch [4/20] Loss: 0.0266
+
+Epoch [5/20] Loss: 0.0249
+  Val @ 5: known=99.49% unknown=96.77% | 1_minus_max: auroc=0.9493 oscr=0.9559 | BLS=1.56% EVT=43.08%
+
+Epoch [6/20] Loss: 0.0212
+
+Epoch [7/20] Loss: 0.0192
+
+Epoch [8/20] Loss: 0.0170
+
+Epoch [9/20] Loss: 0.0166
+
+Epoch [10/20] Loss: 0.0141
+  Val @ 10: known=99.55% unknown=94.21% | 1_minus_max: auroc=0.9751 oscr=0.9671 | BLS=3.67% EVT=72.90%
+
+Epoch [11/20] Loss: 0.0144
+
+Epoch [12/20] Loss: 0.0123
+
+Epoch [13/20] Loss: 0.0121
+
+Epoch [14/20] Loss: 0.0119
+
+Epoch [15/20] Loss: 0.0111
+  Val @ 15: known=99.65% unknown=91.60% | 1_minus_max: auroc=0.9621 oscr=0.9549 | BLS=1.04% EVT=62.12%
+
+Epoch [16/20] Loss: 0.0115
+
+Epoch [17/20] Loss: 0.0091
+
+Epoch [18/20] Loss: 0.0114
+
+Epoch [19/20] Loss: 0.0077
+
+Epoch [20/20] Loss: 0.0097
+  Val @ 20: known=99.59% unknown=78.95% | 1_minus_max: auroc=0.9374 oscr=0.9410 | BLS=1.01% EVT=48.50%
+Centralized OSR run complete.
+  Known-class accuracy: 99.59%
+  Unknown-class accuracy (rejection): 78.95%
+  AUROC (1_minus_max): 0.9374
+  FPR95 (1_minus_max): 0.2481
+  AUPR-in: 0.9292  AUPR-out: 0.9412
+  OSCR (1_minus_max): 0.9410
+Results saved to H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adamw\epochs_20\hparams\bs_16__lr_0.01__wd_1e-05__mom_0.1__grid_2 (JSON, confusion matrix, graphs, model: H:\OpenSetRecognition_By_Siddiqui\results\main_experiments\none\mnist\5_known\variant1\Known_0_2_4_6_8\SimpleCNN3\adamw\epochs_20\hparams\bs_16__lr_0.01__wd_1e-05__mom_0.1__grid_2\model_weights\model_seed_1.pt)
+
+>>> Experiment 16/4320: method=none dataset=mnist known=0,2,4,6,8 seed=1
+Centralized OSR: dataset=mnist, method=none, known_classes=[0, 2, 4, 6, 8]
+Loading MNIST data...
+datadir: H:\OpenSetRecognition_By_Siddiqui\data
+MNIST data loaded.
+
+Epoch [1/20] Loss: 0.0889
+
+Epoch [2/20] Loss: 0.0453
+
+Epoch 3/20:   1%|          | 10/1844 [00:10<43:20,  1.42s/it]
+Epoch [3/20] Loss: 0.0350
+
+Epoch [4/20] Loss: 0.0292
+
+Epoch [5/20] Loss: 0.0244
+  Val @ 5: known=99.53% unknown=97.02% | 1_minus_max: auroc=0.9675 oscr=0.9635 | BLS=7.88% EVT=59.30%
+
+Epoch [6/20] Loss: 0.0255
+
+Epoch [7/20] Loss: 0.0159
+
+Epoch [8/20] Loss: 0.0200
+
+Epoch [9/20] Loss: 0.0140
+
+Epoch 10/20:   1%|          | 10/1844 [00:10<42:44,  1.40s/it]
+Epoch [10/20] Loss: 0.0155
+  Val @ 10: known=99.59% unknown=89.79% | 1_minus_max: auroc=0.9365 oscr=0.9617 | BLS=2.09% EVT=40.60%
+
+Epoch [11/20] Loss: 0.0129
+
+Epoch [12/20] Loss: 0.0133
+
+Epoch [13/20] Loss: 0.0124
+
+Epoch [14/20] Loss: 0.0127
+
+Epoch [15/20] Loss: 0.0111
+  Val @ 15: known=99.53% unknown=78.46% | 1_minus_max: auroc=0.9572 oscr=0.9563 | BLS=7.29% EVT=57.57%
+
+Epoch [16/20] Loss: 0.0093
+

@@ -1,0 +1,21 @@
+# Minimalist dark theme: dark gray background, lighter panels, faded red/orange accent.
+# Uses Streamlit built-in theming only (no heavy custom CSS).
+
+[theme]
+# Main background (dark gray)
+backgroundColor = "#1a1a1e"
+# Panels, cards, sidebar (slightly lighter)
+secondaryBackgroundColor = "#252530"
+# Body text
+textColor = "#e0e0e0"
+# Accent: buttons, links, highlights (faded red/orange)
+primaryColor = "#b85c3e"
+
+[theme.sidebar]
+backgroundColor = "#252530"
+textColor = "#e0e0e0"
+primaryColor = "#b85c3e"
+
+# Commented out: some Streamlit versions expect a string and receive a dict here, causing AttributeError
+# [theme.font]
+# sansSerif = "sans-serif"

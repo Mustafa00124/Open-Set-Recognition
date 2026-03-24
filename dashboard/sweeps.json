@@ -1,0 +1,33 @@
+{
+  "sweeps": [
+    {
+      "id": "2ee367e0",
+      "name": "Sweep 2ee367e0",
+      "created_at": "2026-03-01T14:02:40.112702",
+      "params": {
+        "method_list": [
+          "none",
+          "n_sh"
+        ],
+        "dataset_list": [
+          "mnist"
+        ],
+        "known_classes_list_str": "5",
+        "init_seed_list_str": "2",
+        "epochs_classifier_list_str": "20",
+        "batchsize_list_str": "64",
+        "cd_lr_list_str": "0.001",
+        "model_list_str": "SimpleCNN2",
+        "optimizer_list_str": "adam",
+        "momentum_list_str": "0.1",
+        "grid_size_list_str": "2",
+        "device": "cuda:0",
+        "datadir": "H:\\OpenSetRecognition_By_Siddiqui\\data",
+        "save_results": true,
+        "save_classifier": true,
+        "result_dir": "results",
+        "save_sample_images": false
+      }
+    }
+  ]
+}
