@@ -1,0 +1,80 @@
+{
+  "generated_at": "2026-06-02T18:39:02.670860",
+  "assumptions": {
+    "classifier_epochs_scale_linearly": true,
+    "unknown_combinations_use_question_mark": true,
+    "relevant_factors": [
+      "result_dir",
+      "dataset",
+      "method",
+      "model",
+      "optimizer",
+      "batch_size",
+      "num_known_classes",
+      "ssl_method",
+      "ssl_epochs",
+      "compute_bls_evt",
+      "neg_integration",
+      "openmix_max_grabcut"
+    ],
+    "ignored_for_matching": [
+      "init_seed",
+      "cd_lr",
+      "weight_decay",
+      "momentum",
+      "known_classes"
+    ]
+  },
+  "observed_timing_rows": 0,
+  "observed_lookup": [],
+  "queues": [
+    {
+      "queue_id": "2fb23f81",
+      "queue_name": "Queue A",
+      "status": "empty",
+      "experiments": [],
+      "total_experiments": 0,
+      "finished_experiments": 0,
+      "unknown_experiments": 0,
+      "unknown_remaining_experiments": 0,
+      "known_min_total_seconds": 0.0,
+      "known_min_remaining_seconds": 0.0
+    },
+    {
+      "queue_id": "496ffd1d",
+      "queue_name": "Queue B",
+      "status": "empty",
+      "experiments": [],
+      "total_experiments": 0,
+      "finished_experiments": 0,
+      "unknown_experiments": 0,
+      "unknown_remaining_experiments": 0,
+      "known_min_total_seconds": 0.0,
+      "known_min_remaining_seconds": 0.0
+    },
+    {
+      "queue_id": "f7eeb48c",
+      "queue_name": "Queue C",
+      "status": "empty",
+      "experiments": [],
+      "total_experiments": 0,
+      "finished_experiments": 0,
+      "unknown_experiments": 0,
+      "unknown_remaining_experiments": 0,
+      "known_min_total_seconds": 0.0,
+      "known_min_remaining_seconds": 0.0
+    },
+    {
+      "queue_id": "92853bc1",
+      "queue_name": "Queue D",
+      "status": "empty",
+      "experiments": [],
+      "total_experiments": 0,
+      "finished_experiments": 0,
+      "unknown_experiments": 0,
+      "unknown_remaining_experiments": 0,
+      "known_min_total_seconds": 0.0,
+      "known_min_remaining_seconds": 0.0
+    }
+  ]
+}

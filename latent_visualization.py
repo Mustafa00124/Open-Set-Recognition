@@ -32,6 +32,7 @@ from sklearn.decomposition import PCA
 
 from dataloader import get_osr_centralized_loaders
 from algorithms import parse_negative_method, build_negative_generator
+from geometric_analysis import collect_embeddings, compute_metrics_dict, metrics_payload_complete
 from main import parse_method, build_model as main_build_model
 
 
@@ -52,7 +53,7 @@ def get_args():
     parser.add_argument('--dataset', type=str, default='cifar10', help='Dataset')
     parser.add_argument('--datadir', type=str, default='./data', help='Data directory')
     parser.add_argument('--model', type=str, default='SimpleCNN2',
-                        help='Model name (SimpleCNN, SimpleCNN2, ..., alex, lenet, largecnn)')
+                        help='Model name (SimpleCNN..5, vgg11, vgg13, vgg16, resnet18, resnet34, resnet50)')
     parser.add_argument('--method', type=str, default='none',
                         help='Method string as in main (e.g. n_ra_2, b_sh_fup_2, none)')
     parser.add_argument('--num_known_classes', type=int, default=None,
@@ -61,7 +62,7 @@ def get_args():
                         help='Known classes: comma-separated (e.g. "0,1,2,3,4") or single N for first N')
     parser.add_argument('--optimizer', type=str, default='adam', choices=['adam', 'sgd'])
     parser.add_argument('--epochs_classifier', type=int, default=10, help='Epochs of the saved run')
-    parser.add_argument('--grid_size', type=int, default=4, help='Grid size for shuffle (only used if generating synthetic negs)')
+    parser.add_argument('--grid_size', type=int, default=2, help='Grid size for shuffle (only used if generating synthetic negs)')
     parser.add_argument('--permutation_path', type=str, default='permutations.pt')
     parser.add_argument('--neg_epsilon', type=float, default=0.5)
     parser.add_argument('--neg_alpha', type=float, default=0.002)
@@ -79,7 +80,16 @@ def get_args():
     parser.add_argument('--tsne_perplexity', type=float, default=30.0)
     parser.add_argument('--tsne_n_iter', type=int, default=1000)
     parser.add_argument('--force_recompute_embeddings', action='store_true',
-                        help='Recompute reduction and overwrite embeddings JSON even if it already exists.')
+                        help='Legacy flag name; now forces recomputation of metrics and PNG plots.')
+    parser.add_argument('--metrics_only', action='store_true',
+                        help='Compute and save metrics.json only; skip 2D reductions and PNG plots.')
+    parser.add_argument(
+        '--plot_space',
+        type=str,
+        default='both',
+        choices=['penultimate', 'logits', 'both'],
+        help='Which 2D PNGs to write after reduction (same --reduction for each).',
+    )
     parser.add_argument('--list', action='store_true', help='List available saved runs (with model_weights) and exit')
     return parser.parse_args()
 
@@ -89,7 +99,7 @@ def _num_classes_total(dataset):
         return 200
     if dataset == 'cifar100':
         return 100
-    return 10
+    return 10  # includes cifar10, cifar10-100, mnist, …
 
 
 def _parse_known_classes(known_str, num_known, num_classes_total):
@@ -111,24 +121,24 @@ def _parse_known_classes(known_str, num_known, num_classes_total):
     return list(range(5))  # default first 5 classes
 
 
-def _resolve_base_dir(result_dir, method, dataset, known_folder, model, optimizer, epochs, seed):
-    """Return (base_dir, path_method_used) where model_weights/model_seed_<seed>.pt exists; else (None, None)."""
+def _resolve_base_dir(result_dir, method, dataset, known_classes, model, optimizer, epochs, seed):
+    """
+    Return (base_dir, path_method_used, known_rel) where model_weights/model_seed_<seed>.pt exists.
+
+    Tries ``iter_known_rel_paths_for_results`` (new ``N_known/variantX`` first, then legacy
+    ``.../Known_*``) per experiments.known_layouts.
+    """
+    from experiments.known_layouts import iter_known_rel_paths_for_results
+
     result_path = Path(result_dir)
-    known_folder_str = known_folder if isinstance(known_folder, str) else "Known_" + "_".join(str(c) for c in known_folder)
-    sub = f"{dataset}/{known_folder_str}/{model}/{optimizer}/epochs_{epochs}"
-    # Try without _kplus1 then with
-    for path_method in [method, f"{method}_kplus1"]:
-        base = result_path / path_method / sub
-        model_weights_dir = base / "model_weights"
-        model_path = model_weights_dir / f"model_seed_{seed}.pt"
-        if model_path.exists():
-            return base, path_method
-        pattern = f"{dataset}/**/{known_folder_str}/{model}/{optimizer}/epochs_{epochs}/model_weights/model_seed_{seed}.pt"
-        matches = sorted((result_path / path_method).glob(pattern))
-        if matches:
-            model_path = matches[0]
-            return model_path.parent.parent, path_method
-    return None, None
+    for known_rel in iter_known_rel_paths_for_results(dataset, known_classes):
+        sub = f"{dataset}/{known_rel}/{model}/{optimizer}/epochs_{epochs}"
+        for path_method in [method, f"{method}_kplus1"]:
+            base = result_path / path_method / sub
+            model_path = base / "model_weights" / f"model_seed_{seed}.pt"
+            if model_path.exists():
+                return base, path_method, known_rel
+    return None, None, None
 
 
 def _parse_saved_run_parts(rel_parts):
@@ -193,145 +203,6 @@ def _load_result_json(base_dir, seed):
         return None
     with open(json_path) as f:
         return json.load(f)
-
-
-def collect_embeddings(model, loader, device, known_classes,
-                       include_synthetic=0, neg_gen=None, train_loader=None, args=None):
-    """
-    Collect penultimate features and logits, and labels for plotting.
-
-    Returns:
-      feats: (N, D) penultimate
-      logits: (N, C) logits
-      types: list of 'known' | 'synthetic_neg' | 'real_neg'
-      display_labels: list of int (class index for symbol)
-    """
-    known_set = set(int(c) for c in known_classes)
-    num_total = _num_classes_total(args.dataset) if args else 10
-
-    feats_list, logits_list, types_list, labels_list = [], [], [], []
-
-    def add_batch(f, lgt, typ, disp_label):
-        f = f.cpu().numpy()
-        lgt = lgt.cpu().numpy()
-        for i in range(f.shape[0]):
-            feats_list.append(f[i])
-            logits_list.append(lgt[i])
-            types_list.append(typ)
-            labels_list.append(int(disp_label[i]) if hasattr(disp_label, '__len__') else int(disp_label))
-
-    model.eval()
-    with torch.no_grad():
-        for X, y in loader:
-            X = X.to(device)
-            # y from test loader = original dataset labels
-            feat = model.produce_feature(X)
-            out = _unwrap_logits(model(X))
-            y_np = y.numpy() if hasattr(y, 'numpy') else np.array(y)
-            for i in range(X.size(0)):
-                true_label = int(y_np[i])
-                if true_label in known_set:
-                    feats_list.append(feat[i].cpu().numpy())
-                    logits_list.append(out[i].cpu().numpy())
-                    types_list.append('known')
-                    labels_list.append(true_label)
-                else:
-                    feats_list.append(feat[i].cpu().numpy())
-                    logits_list.append(out[i].cpu().numpy())
-                    types_list.append('real_neg')
-                    labels_list.append(true_label)
-
-    # Optional: add synthetic negatives from training
-    if include_synthetic > 0 and neg_gen is not None and train_loader is not None and args is not None:
-        count = 0
-        for X, y in train_loader:
-            if count >= include_synthetic:
-                break
-            X, y = X.to(device), y.to(device)
-            if X.size(0) < 2:
-                continue
-            x_neg = neg_gen(X, y)
-            if x_neg is None or x_neg.size(0) == 0:
-                continue
-            # y is 0..k-1 (train remapped); source class = known_classes[y]
-            with torch.no_grad():
-                feat_neg = model.produce_feature(x_neg)
-                out_neg = _unwrap_logits(model(x_neg))
-            y_cpu = y.cpu().numpy()
-            k = len(known_classes)
-            source_classes = np.array([known_classes[yi] for yi in y_cpu])
-            n_neg = min(x_neg.size(0), len(source_classes))
-            for i in range(n_neg):
-                feats_list.append(feat_neg[i].detach().cpu().numpy())
-                logits_list.append(out_neg[i].detach().cpu().numpy())
-                types_list.append('synthetic_neg')
-                labels_list.append(int(source_classes[i]))
-            count += 1
-
-    feats = np.array(feats_list)
-    logits = np.array(logits_list)
-    types = types_list
-    display_labels = labels_list
-    return feats, logits, types, display_labels
-
-
-def global_participation_ratio(Z):
-    """Participation ratio of covariance eigenvalues (effective dimensionality)."""
-    Z = Z - Z.mean(dim=0, keepdim=True)
-    cov = Z.T @ Z / Z.shape[0]
-    eigvals = torch.linalg.eigvalsh(cov)
-    eigvals = torch.clamp(eigvals, min=1e-12)
-    pr = (eigvals.sum() ** 2) / (eigvals.pow(2).sum())
-    return pr.item()
-
-
-def global_isotropy(Z):
-    """Ratio of min to max eigenvalue (isotropy)."""
-    Z = Z - Z.mean(dim=0, keepdim=True)
-    cov = Z.T @ Z / Z.shape[0]
-    eigvals = torch.linalg.eigvalsh(cov)
-    return (eigvals.min() / eigvals.max()).item()
-
-
-def local_participation_ratio(Z, k=20):
-    """Average participation ratio over local neighborhoods."""
-    from sklearn.neighbors import NearestNeighbors
-    Z_np = Z.detach().cpu().numpy()
-    n_neighbors = min(k, Z_np.shape[0] - 1)
-    if n_neighbors < 1:
-        return float("nan")
-    nbrs = NearestNeighbors(n_neighbors=n_neighbors).fit(Z_np)
-    indices = nbrs.kneighbors(return_distance=False)
-    prs = []
-    for idx in indices:
-        local = Z[idx]
-        local = local - local.mean(dim=0, keepdim=True)
-        cov = local.T @ local / local.shape[0]
-        eigvals = torch.linalg.eigvalsh(cov)
-        eigvals = torch.clamp(eigvals, min=1e-12)
-        pr = (eigvals.sum() ** 2) / (eigvals.pow(2).sum())
-        prs.append(pr.item())
-    return sum(prs) / len(prs)
-
-
-def _compute_metrics_dict(feats, logits):
-    """Compute global/local metrics on penultimate and logits. feats, logits are numpy (N, D)."""
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    pen = torch.as_tensor(feats, dtype=torch.float32, device=device)
-    log = torch.as_tensor(logits, dtype=torch.float32, device=device)
-    out = {
-        "penultimate": {
-            "global_participation_ratio": global_participation_ratio(pen),
-            "global_isotropy": global_isotropy(pen),
-            "local_participation_ratio": local_participation_ratio(pen, k=20),
-        },
-        "logits": {
-            "global_participation_ratio": global_participation_ratio(log),
-            "global_isotropy": global_isotropy(log),
-            "local_participation_ratio": local_participation_ratio(log, k=20),
-        },
-    }
-    return out
 
 
 def subsample_by_class(feats, logits, types, display_labels, rng, max_per_class=None, max_per_class_pct=None):
@@ -427,23 +298,6 @@ def plot_latent(embeddings_2d, types, display_labels, title, out_path, reduction
     plt.close()
 
 
-def _load_2d_embeddings_from_json(emb_json_path):
-    with open(emb_json_path, "r", encoding="utf-8") as f:
-        data = json.load(f)
-    points = data.get("points") or {}
-    pen = points.get("penultimate") or []
-    log = points.get("logits") or []
-    if not pen or not log:
-        raise ValueError(f"Missing penultimate/logits points in {emb_json_path}")
-    emb_pen = np.asarray([[float(p["x"]), float(p["y"])] for p in pen], dtype=np.float32)
-    emb_logits = np.asarray([[float(p["x"]), float(p["y"])] for p in log], dtype=np.float32)
-    types = [str(p["type"]) for p in pen]
-    display_labels = [int(p["label"]) for p in pen]
-    if len(emb_pen) != len(emb_logits):
-        raise ValueError("Penultimate and logits point counts differ in embeddings JSON")
-    return emb_pen, emb_logits, types, display_labels
-
-
 def main():
     args = get_args()
 
@@ -454,72 +308,34 @@ def main():
     num_classes_total = _num_classes_total(args.dataset)
     known_classes = _parse_known_classes(args.known_classes, args.num_known_classes, num_classes_total)
     k = len(known_classes)
-    known_folder = "Known_" + "_".join(str(c) for c in known_classes)
+    known_folder_label = "Known_" + "_".join(str(c) for c in known_classes)
 
     full_method = args.method
     negative_method, positive_aug = parse_method(args.method)
     neg_types = parse_negative_method(negative_method) or []
 
-    base_dir, path_method_used = _resolve_base_dir(
-        args.result_dir, full_method, args.dataset, known_folder,
+    base_dir, path_method_used, known_rel = _resolve_base_dir(
+        args.result_dir, full_method, args.dataset, known_classes,
         args.model, args.optimizer, args.epochs_classifier, args.init_seed
     )
     if base_dir is None:
-        base_dir, path_method_used = _resolve_base_dir(
-            args.result_dir, f"{full_method}_kplus1", args.dataset, known_folder,
-            args.model, args.optimizer, args.epochs_classifier, args.init_seed
-        )
-    if base_dir is None:
-        print(f"No saved model found for: method={full_method} (or {full_method}_kplus1), dataset={args.dataset}, "
-              f"known={known_folder}, model={args.model}, optimizer={args.optimizer}, "
+        print(f"No saved model found for: method={full_method} (tries {full_method}_kplus1), dataset={args.dataset}, "
+              f"known={known_folder_label}, model={args.model}, optimizer={args.optimizer}, "
               f"epochs={args.epochs_classifier}, seed={args.init_seed}")
         print("Run with --list to see available runs.")
         return
 
-    # Output dir: use path_method_used so dashboard can find plots under method or method_kplus1
-    out_dir = Path("latent_visualization") / path_method_used / args.dataset / known_folder / f"{args.model}_{args.optimizer}_epochs_{args.epochs_classifier}_seed_{args.init_seed}"
+    # Output dir: match resolved layout (grouped preset path or flat Known_*).
+    out_dir = Path("latent_visualization") / path_method_used / args.dataset
+    for p in known_rel.split("/"):
+        out_dir = out_dir / p
+    out_dir = out_dir / f"{args.model}_{args.optimizer}_epochs_{args.epochs_classifier}_seed_{args.init_seed}"
     out_dir.mkdir(parents=True, exist_ok=True)
     reduction = args.reduction.lower()
-    emb_json_path = out_dir / f"embeddings_{reduction}.json"
     pen_path = out_dir / f"penultimate_{reduction}.png"
     logits_path = out_dir / f"logits_{reduction}.png"
     axis_label = _axis_label(reduction)
     rng = np.random.default_rng(42)
-
-    if emb_json_path.exists() and not args.force_recompute_embeddings:
-        with open(emb_json_path, "r", encoding="utf-8") as f:
-            emb_meta = json.load(f)
-        emb_pen, emb_logits, types, display_labels = _load_2d_embeddings_from_json(emb_json_path)
-        has_synthetic_in_json = any(t == "synthetic_neg" for t in types)
-        needs_synthetic = args.include_synthetic > 0
-        synth_mismatch = (
-            emb_meta.get("synthetic_neg_method") != args.synthetic_neg_method
-            or int(emb_meta.get("include_synthetic", 0)) != int(args.include_synthetic)
-            or int(emb_meta.get("grid_size", -1)) != int(args.grid_size)
-        )
-        if needs_synthetic and (not has_synthetic_in_json or synth_mismatch):
-            print("Existing embeddings JSON does not match requested synthetic settings; recomputing embeddings.")
-        else:
-            emb_pen_plot, emb_logits_plot, types_plot, labels_plot = subsample_by_class(
-                emb_pen, emb_logits, types, display_labels, rng,
-                max_per_class=args.max_per_class,
-                max_per_class_pct=args.max_per_class_pct,
-            )
-            plot_latent(
-                emb_pen_plot, types_plot, labels_plot,
-                title=f"{axis_label} (penultimate) - {path_method_used} {args.dataset} {known_folder}",
-                out_path=pen_path,
-                reduction=reduction,
-            )
-            plot_latent(
-                emb_logits_plot, types_plot, labels_plot,
-                title=f"{axis_label} (logits) - {path_method_used} {args.dataset} {known_folder}",
-                out_path=logits_path,
-                reduction=reduction,
-            )
-            print(f"Reused existing embeddings JSON: {emb_json_path}")
-            print(f"Plots saved to {out_dir} ({pen_path.name}, {logits_path.name})")
-            return
 
     model_weights_dir = base_dir / "model_weights"
     model_path = model_weights_dir / f"model_seed_{args.init_seed}.pt"
@@ -538,7 +354,7 @@ def main():
         out_dim = k
 
     channels, size = (
-        (3, 32) if args.dataset in ['svhn', 'cifar10', 'cifar100']
+        (3, 32) if args.dataset in ['svhn', 'cifar10', 'cifar10-100', 'cifar100']
         else (3, 28) if args.dataset in ['mnist', 'fashion-mnist']
         else (3, 32) if args.dataset == 'tiny-imagenet'
         else (3, 224)
@@ -585,77 +401,69 @@ def main():
         try:
             with open(metrics_path, "r", encoding="utf-8") as f:
                 metrics_dict = json.load(f)
+            if not metrics_payload_complete(metrics_dict):
+                metrics_dict = compute_metrics_dict(feats, logits, types, display_labels)
+                with open(metrics_path, "w", encoding="utf-8") as f:
+                    json.dump(metrics_dict, f, indent=2)
         except Exception:
-            metrics_dict = _compute_metrics_dict(feats, logits)
+            metrics_dict = compute_metrics_dict(feats, logits, types, display_labels)
             with open(metrics_path, "w", encoding="utf-8") as f:
                 json.dump(metrics_dict, f, indent=2)
     else:
-        metrics_dict = _compute_metrics_dict(feats, logits)
+        metrics_dict = compute_metrics_dict(feats, logits, types, display_labels)
         with open(metrics_path, "w", encoding="utf-8") as f:
             json.dump(metrics_dict, f, indent=2)
 
-    emb_pen = reduce_2d(feats, reduction, args)
-    emb_logits = reduce_2d(logits, reduction, args)
+    if args.metrics_only:
+        print(f"Metrics saved to {metrics_path}")
+        return
 
-    # Save 2D embeddings + labels/types so the dashboard can render interactive plots
-    embeddings = {
-        "reduction": reduction,
-        "method": path_method_used,
-        "dataset": args.dataset,
-        "known_folder": known_folder,
-        "model": args.model,
-        "optimizer": args.optimizer,
-        "epochs_classifier": args.epochs_classifier,
-        "init_seed": args.init_seed,
-        "include_synthetic": int(args.include_synthetic),
-        "synthetic_neg_method": args.synthetic_neg_method,
-        "grid_size": int(args.grid_size),
-        "points": {
-            "penultimate": [
-                {
-                    "x": float(emb_pen[i, 0]),
-                    "y": float(emb_pen[i, 1]),
-                    "type": types[i],
-                    "label": int(display_labels[i]),
-                }
-                for i in range(len(types))
-            ],
-            "logits": [
-                {
-                    "x": float(emb_logits[i, 0]),
-                    "y": float(emb_logits[i, 1]),
-                    "type": types[i],
-                    "label": int(display_labels[i]),
-                }
-                for i in range(len(types))
-            ],
-        },
-    }
-    with open(emb_json_path, "w", encoding="utf-8") as f:
-        json.dump(embeddings, f, indent=2)
+    plot_space = getattr(args, 'plot_space', None) or 'both'
 
-    # Keep full embeddings in JSON; only subsample for static PNG rendering.
-    emb_pen_plot, emb_logits_plot, types_plot, labels_plot = subsample_by_class(
-        emb_pen, emb_logits, types, display_labels, rng,
-        max_per_class=args.max_per_class,
-        max_per_class_pct=args.max_per_class_pct,
-    )
+    if plot_space == 'both':
+        emb_pen = reduce_2d(feats, reduction, args)
+        emb_logits = reduce_2d(logits, reduction, args)
+        emb_pen_plot, emb_logits_plot, types_plot, labels_plot = subsample_by_class(
+            emb_pen, emb_logits, types, display_labels, rng,
+            max_per_class=args.max_per_class,
+            max_per_class_pct=args.max_per_class_pct,
+        )
+    elif plot_space == 'penultimate':
+        emb_pen = reduce_2d(feats, reduction, args)
+        emb_pen_plot, _, types_plot, labels_plot = subsample_by_class(
+            emb_pen, emb_pen, types, display_labels, rng,
+            max_per_class=args.max_per_class,
+            max_per_class_pct=args.max_per_class_pct,
+        )
+        emb_logits_plot = None
+    else:
+        emb_logits = reduce_2d(logits, reduction, args)
+        _, emb_logits_plot, types_plot, labels_plot = subsample_by_class(
+            emb_logits, emb_logits, types, display_labels, rng,
+            max_per_class=args.max_per_class,
+            max_per_class_pct=args.max_per_class_pct,
+        )
+        emb_pen_plot = None
 
-    plot_latent(
-        emb_pen_plot, types_plot, labels_plot,
-        title=f"{axis_label} (penultimate) - {path_method_used} {args.dataset} {known_folder}",
-        out_path=pen_path,
-        reduction=reduction,
-    )
-    plot_latent(
-        emb_logits_plot, types_plot, labels_plot,
-        title=f"{axis_label} (logits) - {path_method_used} {args.dataset} {known_folder}",
-        out_path=logits_path,
-        reduction=reduction,
-    )
-    print(f"Plots saved to {out_dir} ({pen_path.name}, {logits_path.name})")
+    saved = []
+    if plot_space in ('penultimate', 'both'):
+        plot_latent(
+            emb_pen_plot, types_plot, labels_plot,
+            title=f"{axis_label} (penultimate) - {path_method_used} {args.dataset} {known_rel}",
+            out_path=pen_path,
+            reduction=reduction,
+        )
+        saved.append(pen_path.name)
+    if plot_space in ('logits', 'both'):
+        plot_latent(
+            emb_logits_plot, types_plot, labels_plot,
+            title=f"{axis_label} (logits) - {path_method_used} {args.dataset} {known_rel}",
+            out_path=logits_path,
+            reduction=reduction,
+        )
+        saved.append(logits_path.name)
+    print(f"Plots saved to {out_dir} ({', '.join(saved)})")
     print(f"Metrics saved to {metrics_path}")
-    print(f"Embeddings saved to {emb_json_path}")
 
 
 if __name__ == '__main__':

@@ -1,4 +1,5 @@
 # Python cache and env
+.env
 __pycache__/
 *.py[cod]
 *.pyo
@@ -14,13 +15,36 @@ ENV/
 .mypy_cache/
 .ruff_cache/
 .ipynb_checkpoints/
+.cursor/
+.dashboard_cache/
 .DS_Store
 Thumbs.db
 
 # Project data and generated outputs (do not commit)
 data/
 results/
+diversity_results/
+similarity_result/
 results_old/
+latent_visualization/
+
+# Dashboard runtime state/artifacts (do not commit)
+dashboard/dashboard.db
+dashboard/run_state.json
+dashboard/current_progress_*.json
+dashboard/queue_logs/*.log
+dashboard/latent_jobs/*.log
+dashboard/latent_jobs/*.status.json
+dashboard/latent_jobs/*.spec.json
+dashboard/eval_jobs/*.log
+dashboard/geom_jobs/*.log
+dashboard/latent_png_jobs/*.log
+.dashboard_similarity_*.bat
+.dashboard_similarity_*.json
+.dashboard_similarity_*.log
+.dashboard_similarity_*.py
+.dashboard_similarity_*.state
+.dashboard_similarity_*.train
 
 # Common training/runtime artifacts
 *.pt
@@ -33,8 +57,15 @@ results_old/
 *.hdf5
 
 # Generated visual/report assets
+cat_dog_centroid_image_space.xlsx
 *.png
 *.jpg
 *.jpeg
 *.svg
 *.pdf
+
+# Local credentials / machine-specific access files
+verda-key
+verda-key.pub
+*.pem
+*.key

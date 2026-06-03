@@ -14,7 +14,7 @@ REM Known-class configs: space-separated. Use underscore between classes (e.g. 2
 set known_classes_list=1 2 3 4 5 6 7 8 9
 
 REM Training
-set init_seed_list=1 2
+set init_seed_list=1 2 3
 set batchsize_list=64
 set cd_lr_list=0.001
 set epochs_classifier_list=100

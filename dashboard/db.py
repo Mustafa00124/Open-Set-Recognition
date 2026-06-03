@@ -18,11 +18,20 @@ class DashboardDBNotFoundError(Exception):
     """Raised when dashboard.db is missing. Run the dashboard once to create it."""
 
 
+def _migrate_schema(c):
+    """Apply additive SQLite migrations (existing DBs created before new columns)."""
+    cols = {row[1] for row in c.execute("PRAGMA table_info(queue_results)").fetchall()}
+    if "wall_seconds" not in cols:
+        c.execute("ALTER TABLE queue_results ADD COLUMN wall_seconds REAL")
+
+
 def _ensure_db_exists():
-    """Create DB file and tables if they don't exist; otherwise no-op."""
+    """Create DB file and tables if they don't exist; run migrations."""
     if not DB_PATH.exists():
         DB_PATH.parent.mkdir(parents=True, exist_ok=True)
         init_db()
+    with _conn() as c:
+        _migrate_schema(c)
 
 # Lazy import to avoid circular import when config_builder is used from data.py
 def _get_config_builder():
@@ -88,6 +97,7 @@ def init_db():
                 status TEXT NOT NULL,
                 log_snippet TEXT,
                 finished_at TEXT NOT NULL,
+                wall_seconds REAL,
                 FOREIGN KEY (queue_id) REFERENCES queues(id),
                 FOREIGN KEY (sweep_id) REFERENCES sweeps(id)
             );
@@ -137,6 +147,18 @@ def get_sweep_experiments(sweep_id):
     return cb.params_to_configs(sweep["params"])
 
 
+def _get_sweep_experiments_cached(sweep_id, sweep_cache):
+    """Return derived configs for one sweep, memoized within the current call."""
+    if sweep_id not in sweep_cache:
+        sweep = get_sweep(sweep_id)
+        if not sweep:
+            sweep_cache[sweep_id] = []
+        else:
+            cb = _get_config_builder()
+            sweep_cache[sweep_id] = cb.params_to_configs(sweep["params"])
+    return sweep_cache[sweep_id]
+
+
 def save_sweep(sweep):
     """Save or replace sweep. Expects {id, name, created_at, params}. No experiments stored."""
     _ensure_db_exists()
@@ -166,6 +188,7 @@ def load_queues():
     """Return list of queue dicts with sweep_ids, status, current_*, counts. experiments/completed/failed loaded for UI."""
     _ensure_db_exists()
     with _conn() as c:
+        sweep_cache = {}
         rows = c.execute(
             "SELECT id, name, created_at, status, current_index, current_sweep_id, current_exp_index, "
             "current_minimal, runner_pid, progress_file, started_at, ended_at, cancel_requested FROM queues ORDER BY created_at"
@@ -187,9 +210,9 @@ def load_queues():
                 "cancel_requested": bool(r["cancel_requested"]),
             }
             q["sweep_ids"] = _get_queue_sweep_ids(c, r["id"])
-            q["experiments"] = _queue_experiments_list(r["id"], q["sweep_ids"])
+            q["experiments"] = _queue_experiments_list(r["id"], q["sweep_ids"], sweep_cache)
             q["current"] = _queue_current_display(r["current_minimal"], r["current_sweep_id"], r["current_exp_index"])
-            completed, failed = _get_queue_results(c, r["id"])
+            completed, failed = _get_queue_results(c, r["id"], sweep_cache)
             q["completed"] = completed
             q["failed"] = failed
             result.append(q)
@@ -203,12 +226,13 @@ def _get_queue_sweep_ids(c, queue_id):
     return [r["sweep_id"] for r in rows]
 
 
-def _queue_experiments_list(queue_id, sweep_ids):
+def _queue_experiments_list(queue_id, sweep_ids, sweep_cache=None):
     """Ordered list of full configs for this queue (derived from sweeps)."""
-    cb = _get_config_builder()
+    if sweep_cache is None:
+        sweep_cache = {}
     experiments = []
     for sid in sweep_ids:
-        experiments.extend(cb.params_to_configs(get_sweep(sid)["params"]) if get_sweep(sid) else [])
+        experiments.extend(_get_sweep_experiments_cached(sid, sweep_cache))
     return experiments
 
 
@@ -226,17 +250,19 @@ def _queue_current_display(current_minimal_json, current_sweep_id, current_exp_i
     return None
 
 
-def _get_queue_results(c, queue_id):
+def _get_queue_results(c, queue_id, sweep_cache=None):
     """(completed_list, failed_list) each item {config, log_snippet}. Config from sweep+exp_index."""
+    if sweep_cache is None:
+        sweep_cache = {}
     completed = []
     failed = []
     for r in c.execute(
-        "SELECT sweep_id, exp_index, status, log_snippet FROM queue_results WHERE queue_id = ? ORDER BY id",
+        "SELECT sweep_id, exp_index, status, log_snippet, wall_seconds FROM queue_results WHERE queue_id = ? ORDER BY id",
         (queue_id,),
     ).fetchall():
-        exps = get_sweep_experiments(r["sweep_id"])
+        exps = _get_sweep_experiments_cached(r["sweep_id"], sweep_cache)
         cfg = exps[r["exp_index"]] if r["exp_index"] < len(exps) else {}
-        item = {"config": cfg, "log_snippet": r["log_snippet"] or ""}
+        item = {"config": cfg, "log_snippet": r["log_snippet"] or "", "wall_seconds": r["wall_seconds"]}
         if r["status"] == "completed":
             completed.append(item)
         else:
@@ -248,6 +274,7 @@ def get_queue(queue_id):
     """Single queue with experiments, completed, failed (same shape as load_queues item)."""
     _ensure_db_exists()
     with _conn() as c:
+        sweep_cache = {}
         r = c.execute(
             "SELECT id, name, created_at, status, current_index, current_sweep_id, current_exp_index, "
             "current_minimal, runner_pid, progress_file, started_at, ended_at, cancel_requested FROM queues WHERE id = ?",
@@ -256,7 +283,7 @@ def get_queue(queue_id):
         if r is None:
             return None
         sweep_ids = _get_queue_sweep_ids(c, queue_id)
-        completed, failed = _get_queue_results(c, queue_id)
+        completed, failed = _get_queue_results(c, queue_id, sweep_cache)
     r = dict(r)
     return {
         "id": r["id"],
@@ -272,7 +299,7 @@ def get_queue(queue_id):
         "ended_at": r["ended_at"],
         "cancel_requested": bool(r["cancel_requested"]),
         "sweep_ids": sweep_ids,
-        "experiments": _queue_experiments_list(queue_id, sweep_ids),
+        "experiments": _queue_experiments_list(queue_id, sweep_ids, sweep_cache),
         "current": _queue_current_display(r["current_minimal"], r["current_sweep_id"], r["current_exp_index"]),
         "completed": completed,
         "failed": failed,
@@ -369,14 +396,15 @@ def get_queue_experiment_timeline(queue_id):
     """Chronological list of finished experiments (order matches insertion / run order)."""
     _ensure_db_exists()
     with _conn() as c:
+        sweep_cache = {}
         rows = c.execute(
-            "SELECT sweep_id, exp_index, status, log_snippet, finished_at FROM queue_results "
+            "SELECT sweep_id, exp_index, status, log_snippet, finished_at, wall_seconds FROM queue_results "
             "WHERE queue_id = ? ORDER BY id",
             (queue_id,),
         ).fetchall()
     out = []
     for r in rows:
-        exps = get_sweep_experiments(r["sweep_id"])
+        exps = _get_sweep_experiments_cached(r["sweep_id"], sweep_cache)
         cfg = exps[r["exp_index"]] if 0 <= r["exp_index"] < len(exps) else {}
         out.append(
             {
@@ -386,19 +414,79 @@ def get_queue_experiment_timeline(queue_id):
                 "status": r["status"],
                 "log_snippet": r["log_snippet"] or "",
                 "finished_at": r["finished_at"],
+                "wall_seconds": r["wall_seconds"],
             }
         )
     return out
 
 
-def append_queue_result(queue_id, sweep_id, exp_index, status, log_snippet=None):
+def get_queue_timing_stats(queue_id):
+    """Sum of recorded experiment wall times, grouped by sweep_id."""
+    _ensure_db_exists()
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT sweep_id, COALESCE(SUM(wall_seconds), 0) AS s FROM queue_results WHERE queue_id = ? GROUP BY sweep_id",
+            (queue_id,),
+        ).fetchall()
+        total_row = c.execute(
+            "SELECT COALESCE(SUM(wall_seconds), 0) FROM queue_results WHERE queue_id = ?",
+            (queue_id,),
+        ).fetchone()
+    by_sweep = {r["sweep_id"]: float(r["s"] or 0) for r in rows}
+    total = float((total_row[0] if total_row else 0) or 0)
+    return {"total_experiment_seconds": total, "by_sweep_id": by_sweep}
+
+
+def append_queue_result(queue_id, sweep_id, exp_index, status, log_snippet=None, wall_seconds=None):
     """Record one completed or failed experiment (status 'completed' or 'failed')."""
     _ensure_db_exists()
     with _conn() as c:
         c.execute(
-            "INSERT INTO queue_results (queue_id, sweep_id, exp_index, status, log_snippet, finished_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (queue_id, sweep_id, exp_index, status, (log_snippet or "")[:1000], datetime.now().isoformat()),
+            "INSERT INTO queue_results (queue_id, sweep_id, exp_index, status, log_snippet, finished_at, wall_seconds) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (queue_id, sweep_id, exp_index, status, (log_snippet or "")[:1000], datetime.now().isoformat(), wall_seconds),
         )
+
+
+def load_timing_events_flat():
+    """
+    All queue_results rows with experiment config resolved from sweeps.
+    Used by Results & Analytics → Time tab (filter by result_dir and sidebar dimensions in the UI).
+    """
+    _ensure_db_exists()
+    with _conn() as c:
+        sweep_cache = {}
+        rows = c.execute(
+            """
+            SELECT qr.id, qr.queue_id, qr.sweep_id, qr.exp_index, qr.status, qr.finished_at, qr.wall_seconds,
+                   q.name AS queue_name, s.name AS sweep_name
+            FROM queue_results qr
+            JOIN queues q ON q.id = qr.queue_id
+            LEFT JOIN sweeps s ON s.id = qr.sweep_id
+            ORDER BY qr.id
+            """
+        ).fetchall()
+    out = []
+    for r in rows:
+        sid = r["sweep_id"]
+        idx = int(r["exp_index"])
+        exps = _get_sweep_experiments_cached(sid, sweep_cache)
+        if idx < 0 or idx >= len(exps):
+            continue
+        cfg = exps[idx]
+        out.append({
+            "id": r["id"],
+            "queue_id": r["queue_id"],
+            "queue_name": r["queue_name"] or "",
+            "sweep_id": sid,
+            "sweep_name": r["sweep_name"] or sid,
+            "exp_index": idx,
+            "status": r["status"],
+            "finished_at": r["finished_at"],
+            "wall_seconds": r["wall_seconds"],
+            "result_dir": (cfg.get("result_dir") or "").strip(),
+            "config": cfg,
+        })
+    return out
 
 
 def get_queue_experiments_for_runner(queue_id):
@@ -407,9 +495,10 @@ def get_queue_experiments_for_runner(queue_id):
     if not q:
         return []
     sweep_ids = q.get("sweep_ids") or []
+    sweep_cache = {}
     result = []
     for sid in sweep_ids:
-        exps = get_sweep_experiments(sid)
+        exps = _get_sweep_experiments_cached(sid, sweep_cache)
         for idx, cfg in enumerate(exps):
             result.append({"sweep_id": sid, "exp_index": idx, "config": cfg})
     return result

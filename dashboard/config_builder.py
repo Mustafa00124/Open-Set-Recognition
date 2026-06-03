@@ -9,6 +9,104 @@ from collections import defaultdict
 from experiments.known_layouts import resolve_known_classes_value
 
 
+_DATASET_ALIASES = {
+    "fashion_mnist": "fashion-mnist",
+    "fmnist": "fashion-mnist",
+    "cifar10_100": "cifar10-100",
+    "cif10-100": "cifar10-100",
+    "cifar10+100": "cifar10-100",
+    "cifar10_cifar100": "cifar10+cifar100",
+    "c10+c100": "cifar10+cifar100",
+    "c10c100": "cifar10+cifar100",
+    "tiny_imagenet": "tiny-imagenet",
+    "tinyimagenet": "tiny-imagenet",
+}
+
+_LARGE_VARIANT_MAX_PER_CLASS = {"1": 4800, "2": 2000, "3": 800, "4": 100}
+_CIFAR10_100_POOL_KNOWN = {
+    "a": ("A", "0,1,2,3,4,5,6,7,8,9"),
+    "b": ("B", "2,3,4,5,6,7"),
+    "c": ("C", "0,1,8,9"),
+    "d": ("D", "1,5,9"),
+    "e": ("E", "0,1,5"),
+    "f": ("F", "3,5,9"),
+    "g": ("G", "4,7,9"),
+    "h": ("H", "3,5"),
+    "i": ("I", "4,7"),
+    "j": ("J", "0,5"),
+    "k": ("K", "6,8"),
+    "l": ("L", "1,9"),
+    "m": ("M", "0,1"),
+}
+CIFAR10_100_PRESETS = {
+    f"preset:c10p100_pool_{pool_key}_v{version}": {
+        "known": known,
+        "pool": pool_name,
+        "version": version,
+        "max_per_class": max_per_class,
+    }
+    for pool_key, (pool_name, known) in _CIFAR10_100_POOL_KNOWN.items()
+    for version, max_per_class in _LARGE_VARIANT_MAX_PER_CLASS.items()
+}
+
+# Legacy alias so older configs and runs still resolve to the new A label.
+CIFAR10_100_PRESETS.update({
+    f"preset:c10p100_full_v{version}": {
+        "known": "0,1,2,3,4,5,6,7,8,9",
+        "pool": "A",
+        "version": version,
+        "max_per_class": max_per_class,
+    }
+    for version, max_per_class in _LARGE_VARIANT_MAX_PER_CLASS.items()
+})
+
+_TINY_RANDOM_POOL_SEEDS = {
+    "a": ("A", 1401),
+    "b": ("B", 1402),
+    "c": ("C", 1403),
+    "d": ("D", 1404),
+    "e": ("E", 1405),
+    "f": ("F", 1406),
+}
+_TINY_RANDOM_PRESETS = {
+    f"preset:tiny_random_{pool_key}_v{version}": {
+        "seed": seed,
+        "pool": pool_name,
+        "version": version,
+        "max_per_class": max_per_class,
+    }
+    for pool_key, (pool_name, seed) in _TINY_RANDOM_POOL_SEEDS.items()
+    for version, max_per_class in _LARGE_VARIANT_MAX_PER_CLASS.items()
+}
+
+_HP_C10C100_C100_CLASSES = {
+    "x": [12, 18, 32, 42, 45, 46, 57, 68, 92, 95],
+    "y": [
+        0, 1, 3, 5, 7, 9, 11, 12, 13, 15,
+        17, 18, 19, 20, 21, 22, 23, 25, 27, 31,
+        32, 35, 38, 41, 44, 45, 48, 50, 51, 53,
+        54, 59, 60, 62, 64, 67, 72, 73, 75, 76,
+        78, 80, 81, 83, 84, 85, 86, 87, 98, 99,
+    ],
+}
+HP_C10C100_PRESETS = {
+    f"preset:hp_c10c100_pool_{pool_key}": {
+        "known": ",".join(str(x) for x in list(range(10)) + [int(c) + 10 for c in c100_classes]),
+        "pool": pool_key.upper(),
+        "version": "",
+        "max_train_per_class": 500,
+        "max_test_per_class": 100,
+    }
+    for pool_key, c100_classes in _HP_C10C100_C100_CLASSES.items()
+}
+
+
+def normalize_dataset_name(dataset):
+    """Canonical dataset key used by loaders/layout resolvers."""
+    ds = str(dataset).strip().lower()
+    return _DATASET_ALIASES.get(ds, ds)
+
+
 def parse_known_classes_list(known_classes_list_str):
     items = [x.strip() for x in str(known_classes_list_str).replace(",", " ").split() if x.strip()]
     return items
@@ -26,21 +124,84 @@ def parse_str_list(s):
     return [x.strip() for x in str(s).replace(",", " ").split() if x.strip()]
 
 
-def _build_hp_candidates(model_list, batchsize_list, cd_lr_list, optimizer_list, momentum_list):
+def _tiny_known_from_seed(seed):
+    rng = random.Random(seed)
+    classes = sorted(rng.sample(range(200), 20))
+    return ",".join(str(x) for x in classes)
+
+
+def _resolve_large_preset(dataset, known_spec):
+    token = str(known_spec).strip()
+    if dataset == "cifar10-100":
+        meta = CIFAR10_100_PRESETS.get(token)
+        if meta is not None:
+            return {
+                "known_classes": meta["known"],
+                "max_train_samples_per_known_class": int(meta.get("max_per_class", 0) or 0),
+                "pool": str(meta.get("pool", "")).strip(),
+                "pool_version": str(meta.get("version", "")).strip(),
+            }
+        if token:
+            return {"known_classes": token, "max_train_samples_per_known_class": 0, "pool": None, "pool_version": None}
+        return None
+    if dataset == "tiny-imagenet":
+        meta = _TINY_RANDOM_PRESETS.get(token)
+        if meta is not None:
+            return {
+                "known_classes": _tiny_known_from_seed(int(meta["seed"])),
+                "max_train_samples_per_known_class": int(meta.get("max_per_class", 0) or 0),
+                "pool": str(meta.get("pool", "")).strip(),
+                "pool_version": str(meta.get("version", "")).strip(),
+            }
+    if dataset == "cifar10+cifar100":
+        meta = HP_C10C100_PRESETS.get(token)
+        if meta is not None:
+            return {
+                "known_classes": meta["known"],
+                "max_train_samples_per_known_class": int(meta.get("max_train_per_class", 0) or 0),
+                "max_test_samples_per_known_class": int(meta.get("max_test_per_class", 0) or 0),
+                "pool": str(meta.get("pool", "")).strip(),
+                "pool_version": str(meta.get("version", "")).strip(),
+            }
+    return None
+
+
+def _build_hp_candidates(
+    model_list,
+    batchsize_list,
+    cd_lr_list,
+    weight_decay_list,
+    dropout_list,
+    label_smoothing_list,
+    sampling_mode_list,
+    use_batchnorm_list,
+    optimizer_list,
+    momentum_list,
+):
     """Return the cartesian product for the HP-only part of a sweep."""
     candidates = []
     for model in model_list:
         for batch_size in batchsize_list:
             for cd_lr in cd_lr_list:
-                for optimizer in optimizer_list:
-                    for momentum in momentum_list:
-                        candidates.append({
-                            "model": model,
-                            "batch_size": batch_size,
-                            "cd_lr": cd_lr,
-                            "optimizer": optimizer,
-                            "momentum": momentum,
-                        })
+                for weight_decay in weight_decay_list:
+                    for dropout in dropout_list:
+                        for label_smoothing in label_smoothing_list:
+                            for sampling_mode in sampling_mode_list:
+                                for use_batchnorm in use_batchnorm_list:
+                                    for optimizer in optimizer_list:
+                                        for momentum in momentum_list:
+                                            candidates.append({
+                                                "model": model,
+                                                "batch_size": batch_size,
+                                                "cd_lr": cd_lr,
+                                                "weight_decay": weight_decay,
+                                                "dropout": dropout,
+                                                "label_smoothing": label_smoothing,
+                                                "sampling_mode": str(sampling_mode),
+                                                "use_batchnorm": int(use_batchnorm),
+                                                "optimizer": optimizer,
+                                                "momentum": momentum,
+                                            })
     return candidates
 
 
@@ -61,6 +222,11 @@ def sample_balanced_hp_pool(
     model_list,
     batchsize_list,
     cd_lr_list,
+    weight_decay_list,
+    dropout_list,
+    label_smoothing_list,
+    sampling_mode_list,
+    use_batchnorm_list,
     optimizer_list,
     momentum_list,
     sample_size,
@@ -73,7 +239,18 @@ def sample_balanced_hp_pool(
     The sampler prefers configurations that keep each level of model, LR,
     optimizer, and batch size represented as evenly as possible.
     """
-    candidates = _build_hp_candidates(model_list, batchsize_list, cd_lr_list, optimizer_list, momentum_list)
+    candidates = _build_hp_candidates(
+        model_list,
+        batchsize_list,
+        cd_lr_list,
+        weight_decay_list,
+        dropout_list,
+        label_smoothing_list,
+        sampling_mode_list,
+        use_batchnorm_list,
+        optimizer_list,
+        momentum_list,
+    )
     if sample_size is None:
         return candidates
     sample_size = int(sample_size)
@@ -129,6 +306,11 @@ def build_configs(
     init_seed_list,
     batchsize_list,
     cd_lr_list,
+    weight_decay_list,
+    dropout_list,
+    label_smoothing_list,
+    sampling_mode_list,
+    use_batchnorm_list,
     epochs_classifier_list,
     model_list,
     optimizer_list,
@@ -153,19 +335,78 @@ def build_configs(
     ssl_mask_ratio=0.4,
     ssl_mask_block_size=4,
     ssl_freeze_backbone=False,
+    openmix_max_grabcut=32,
 ):
     known_parsed = parse_known_classes_list(known_classes_list)
     configs = []
     neg_integration_list = neg_integration_list or ["kplus1"]
     contrastive_lambda_list = contrastive_lambda_list or [0.2]
     contrastive_margin_list = contrastive_margin_list or [0.0]
-    hp_configs = hp_configs or _build_hp_candidates(model_list, batchsize_list, cd_lr_list, optimizer_list, momentum_list)
+    hp_configs = hp_configs or _build_hp_candidates(
+        model_list,
+        batchsize_list,
+        cd_lr_list,
+        weight_decay_list,
+        dropout_list,
+        label_smoothing_list,
+        sampling_mode_list,
+        use_batchnorm_list,
+        optimizer_list,
+        momentum_list,
+    )
+    dataset_list_norm = [normalize_dataset_name(ds) for ds in dataset_list]
     for init_seed in init_seed_list:
-        for dataset in dataset_list:
+        for dataset in dataset_list_norm:
+            resolved_known_entries = []
             for known_spec in known_parsed:
-                known_classes = resolve_known_classes_value(dataset, known_spec)
+                known_spec_str = str(known_spec).strip()
+                large_meta = _resolve_large_preset(dataset, known_spec_str)
+                if large_meta is not None:
+                    known_classes = large_meta.get("known_classes")
+                    if known_classes is None:
+                        continue
+                    resolved_known_entries.append({
+                        "known_classes": known_classes,
+                        "max_train_samples_per_known_class": int(large_meta.get("max_train_samples_per_known_class", 0) or 0),
+                        "max_test_samples_per_known_class": int(large_meta.get("max_test_samples_per_known_class", 0) or 0),
+                        "pool": large_meta.get("pool"),
+                        "pool_version": large_meta.get("pool_version"),
+                    })
+                    continue
+                if dataset in ("cifar10-100", "tiny-imagenet"):
+                    known_classes = resolve_known_classes_value(dataset, known_spec)
+                else:
+                    # Grouped tokens (e.g. 50_known/variant1) exist only for datasets that define them
+                    # in experiments.known_layouts; others are skipped here (no experiment row).
+                    known_classes = resolve_known_classes_value(dataset, known_spec)
                 if known_classes is None:
                     continue
+                resolved_known_entries.append({
+                    "known_classes": known_classes,
+                    "max_train_samples_per_known_class": 0,
+                    "max_test_samples_per_known_class": 0,
+                    "pool": None,
+                    "pool_version": None,
+                })
+            if dataset == "cifar10-100" and not resolved_known_entries:
+                # Default hybrid setting for legacy sweeps.
+                resolved_known_entries = [{
+                    "known_classes": CIFAR10_100_PRESETS["preset:c10p100_pool_a_v1"]["known"],
+                    "max_train_samples_per_known_class": 0,
+                    "max_test_samples_per_known_class": 0,
+                    "pool": "A",
+                    "pool_version": "1",
+                }]
+            if dataset == "tiny-imagenet" and not resolved_known_entries:
+                resolved_known_entries = [{
+                    "known_classes": _tiny_known_from_seed(_TINY_RANDOM_PRESETS["preset:tiny_random_a_v1"]["seed"]),
+                    "max_train_samples_per_known_class": 0,
+                    "max_test_samples_per_known_class": 0,
+                    "pool": "A",
+                    "pool_version": "1",
+                }]
+            for known_entry in resolved_known_entries:
+                known_classes = known_entry["known_classes"]
                 for method in method_list:
                     for neg_integration in neg_integration_list:
                         for contrastive_lambda in contrastive_lambda_list:
@@ -180,6 +421,11 @@ def build_configs(
                                                 "method": method,
                                                 "batch_size": hp_cfg["batch_size"],
                                                 "cd_lr": hp_cfg["cd_lr"],
+                                                "weight_decay": hp_cfg["weight_decay"],
+                                                "dropout": hp_cfg["dropout"],
+                                                "label_smoothing": hp_cfg["label_smoothing"],
+                                                "sampling_mode": hp_cfg["sampling_mode"],
+                                                "use_batchnorm": int(hp_cfg["use_batchnorm"]),
                                                 "epochs_classifier": epochs,
                                                 "model": hp_cfg["model"],
                                                 "optimizer": hp_cfg["optimizer"],
@@ -203,6 +449,11 @@ def build_configs(
                                                 "ssl_mask_ratio": ssl_mask_ratio,
                                                 "ssl_mask_block_size": ssl_mask_block_size,
                                                 "ssl_freeze_backbone": ssl_freeze_backbone,
+                                                "openmix_max_grabcut": int(openmix_max_grabcut),
+                                                "max_train_samples_per_known_class": int(known_entry.get("max_train_samples_per_known_class", 0) or 0),
+                                                "max_test_samples_per_known_class": int(known_entry.get("max_test_samples_per_known_class", 0) or 0),
+                                                "pool": known_entry.get("pool"),
+                                                "pool_version": known_entry.get("pool_version"),
                                             }
                                             cfg["num_known_classes"] = len(known_classes.split(","))
                                             configs.append(cfg)
@@ -216,6 +467,11 @@ def build_randomized_configs(
     init_seed_list,
     batchsize_list,
     cd_lr_list,
+    weight_decay_list,
+    dropout_list,
+    label_smoothing_list,
+    sampling_mode_list,
+    use_batchnorm_list,
     epochs_classifier_list,
     model_list,
     optimizer_list,
@@ -241,12 +497,18 @@ def build_randomized_configs(
     ssl_mask_ratio=0.4,
     ssl_mask_block_size=4,
     ssl_freeze_backbone=False,
+    openmix_max_grabcut=32,
 ):
     """Build configs for HP ablation sweeps using one shared sampled HP pool."""
     hp_pool = sample_balanced_hp_pool(
         model_list=model_list,
         batchsize_list=batchsize_list,
         cd_lr_list=cd_lr_list,
+        weight_decay_list=weight_decay_list,
+        dropout_list=dropout_list,
+        label_smoothing_list=label_smoothing_list,
+        sampling_mode_list=sampling_mode_list,
+        use_batchnorm_list=use_batchnorm_list,
         optimizer_list=optimizer_list,
         momentum_list=momentum_list,
         sample_size=hp_sample_size,
@@ -259,6 +521,11 @@ def build_randomized_configs(
         init_seed_list=init_seed_list,
         batchsize_list=batchsize_list,
         cd_lr_list=cd_lr_list,
+        weight_decay_list=weight_decay_list,
+        dropout_list=dropout_list,
+        label_smoothing_list=label_smoothing_list,
+        sampling_mode_list=sampling_mode_list,
+        use_batchnorm_list=use_batchnorm_list,
         epochs_classifier_list=epochs_classifier_list,
         model_list=model_list,
         optimizer_list=optimizer_list,
@@ -283,6 +550,7 @@ def build_randomized_configs(
         ssl_mask_ratio=ssl_mask_ratio,
         ssl_mask_block_size=ssl_mask_block_size,
         ssl_freeze_backbone=ssl_freeze_backbone,
+        openmix_max_grabcut=openmix_max_grabcut,
     )
 
 
@@ -290,14 +558,33 @@ def params_to_configs(params):
     """Build full list of experiment configs from a sweep's params dict (from DB/JSON)."""
     if not params:
         return []
+    sweep_mode = str(params.get("sweep_mode", "full")).strip().lower()
+    workspace = str(params.get("workspace", "main_experiments")).strip().lower()
+    if sweep_mode == "explicit":
+        ex = params.get("explicit_experiments")
+        if isinstance(ex, str):
+            try:
+                ex = json.loads(ex)
+            except (json.JSONDecodeError, TypeError):
+                ex = []
+        if not isinstance(ex, list):
+            return []
+        return [dict(c) for c in ex if isinstance(c, dict)]
     # Params use _str keys for list inputs; parse them
     init_seed_list = parse_int_list(params.get("init_seed_list_str", "2"))
     known_classes_list_str = params.get("known_classes_list_str", "5")
     epochs_classifier_list = parse_int_list(params.get("epochs_classifier_list_str", "20"))
     batchsize_list = parse_int_list(params.get("batchsize_list_str", "64"))
     cd_lr_list = parse_float_list(params.get("cd_lr_list_str", "0.001"))
+    weight_decay_list = parse_float_list(params.get("weight_decay_list_str", "0.0"))
+    dropout_list = parse_float_list(params.get("dropout_list_str", "0.0"))
+    label_smoothing_list = parse_float_list(params.get("label_smoothing_list_str", "0.0"))
+    sampling_mode_list = parse_str_list(params.get("sampling_mode_list_str", "uniform"))
+    if workspace != "hp_ablation":
+        sampling_mode_list = ["uniform"]
+    use_batchnorm_list = parse_int_list(params.get("use_batchnorm_list_str", "1"))
     model_list = parse_str_list(params.get("model_list_str", "SimpleCNN2"))
-    optimizer_list = parse_str_list(params.get("optimizer_list_str", "adam"))
+    optimizer_list = parse_str_list(params.get("optimizer_list_str", "adamw"))
     momentum_list = parse_float_list(params.get("momentum_list_str", "0.1"))
     grid_size_list = parse_int_list(params.get("grid_size_list_str", "2"))
     neg_integration_list = parse_str_list(params.get("neg_integration_list_str", "kplus1"))
@@ -312,9 +599,9 @@ def params_to_configs(params):
     ssl_mask_ratio = float(params.get("ssl_mask_ratio", 0.4))
     ssl_mask_block_size = int(params.get("ssl_mask_block_size", 4))
     ssl_freeze_backbone = bool(params.get("ssl_freeze_backbone", False))
+    openmix_max_grabcut = int(params.get("openmix_max_grabcut", 32))
     save_results = params.get("save_results", True)
     save_classifier = params.get("save_classifier", True) if save_results else False
-    sweep_mode = str(params.get("sweep_mode", "full")).strip().lower()
     hp_sample_size = int(params.get("hp_sample_size", 0) or 0)
     hp_sample_seed = int(params.get("hp_sample_seed", 0) or 0)
     if sweep_mode == "randomized":
@@ -325,6 +612,11 @@ def params_to_configs(params):
             init_seed_list=init_seed_list,
             batchsize_list=batchsize_list,
             cd_lr_list=cd_lr_list,
+            weight_decay_list=weight_decay_list,
+            dropout_list=dropout_list,
+            label_smoothing_list=label_smoothing_list,
+            sampling_mode_list=sampling_mode_list,
+            use_batchnorm_list=use_batchnorm_list,
             epochs_classifier_list=epochs_classifier_list,
             model_list=model_list,
             optimizer_list=optimizer_list,
@@ -334,7 +626,7 @@ def params_to_configs(params):
             datadir=params.get("datadir", "data"),
             save_results=save_results,
             save_classifier=save_classifier,
-            result_dir=params.get("result_dir", "results/main_experiments"),
+            result_dir=params.get("result_dir", "results/main_experiments/small"),
             save_sample_images=params.get("save_sample_images", False),
             hp_sample_size=hp_sample_size,
             hp_sample_seed=hp_sample_seed,
@@ -350,6 +642,7 @@ def params_to_configs(params):
             ssl_mask_ratio=ssl_mask_ratio,
             ssl_mask_block_size=ssl_mask_block_size,
             ssl_freeze_backbone=ssl_freeze_backbone,
+            openmix_max_grabcut=openmix_max_grabcut,
         )
     return build_configs(
         method_list=params.get("method_list", ["none"]),
@@ -358,6 +651,11 @@ def params_to_configs(params):
         init_seed_list=init_seed_list,
         batchsize_list=batchsize_list,
         cd_lr_list=cd_lr_list,
+        weight_decay_list=weight_decay_list,
+        dropout_list=dropout_list,
+        label_smoothing_list=label_smoothing_list,
+        sampling_mode_list=sampling_mode_list,
+        use_batchnorm_list=use_batchnorm_list,
         epochs_classifier_list=epochs_classifier_list,
         model_list=model_list,
         optimizer_list=optimizer_list,
@@ -367,7 +665,7 @@ def params_to_configs(params):
         datadir=params.get("datadir", "data"),
         save_results=save_results,
         save_classifier=save_classifier,
-        result_dir=params.get("result_dir", "results/main_experiments"),
+        result_dir=params.get("result_dir", "results/main_experiments/small"),
         save_sample_images=params.get("save_sample_images", False),
         neg_integration_list=neg_integration_list,
         contrastive_lambda_list=contrastive_lambda_list,
@@ -381,4 +679,5 @@ def params_to_configs(params):
         ssl_mask_ratio=ssl_mask_ratio,
         ssl_mask_block_size=ssl_mask_block_size,
         ssl_freeze_backbone=ssl_freeze_backbone,
+        openmix_max_grabcut=openmix_max_grabcut,
     )

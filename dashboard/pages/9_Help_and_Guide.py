@@ -14,11 +14,12 @@ import streamlit as st
 from experiments.known_layouts import describe_known_classes, iter_grouped_known_layouts
 
 st.set_page_config(page_title="Help and Guide — OSR Dashboard", layout="wide", initial_sidebar_state="expanded")
+st.session_state["_dashboard_last_page_id"] = "help"
 
 st.title("Help and Guide")
 st.caption("What each workspace is for, and what questions it should answer.")
 
-st.markdown("### Main")
+st.markdown("### Main Experiments")
 st.markdown(
     "- Goal: compare high-level strategies for OSR: no augmentation, positive augmentation, negative augmentation, and SSL."
 )
@@ -31,13 +32,13 @@ st.markdown(
 
 st.markdown("### HP Ablation")
 st.markdown(
-    "- Goal: isolate hyperparameter effects while keeping the same core method choices as Main."
+    "- Goal: isolate hyperparameter effects while keeping the same core method choices as Main Experiments."
 )
 st.markdown(
     "- Typical questions: which training hyperparameters are robust across datasets and known-set sizes, and which ones are sensitive?"
 )
 st.markdown(
-    "- Recommendation: start from Main defaults, then change one hyperparameter group at a time for clean comparisons."
+    "- Recommendation: start from Main Experiments defaults, then change one hyperparameter group at a time for clean comparisons."
 )
 
 st.markdown("### Neg Ablation")
@@ -69,12 +70,12 @@ st.markdown(
 
 st.markdown("### Workflow")
 st.markdown("- Use **Configuration** to pick one workspace at a time and create sweeps.")
-st.markdown("- Use **Results Analytic** and **Latent Analytics** with the same workspace selection for consistent analysis.")
+st.markdown("- Use **Results & Analytics** and **Model Bank** (run detail → latent PNG tabs) with the same workspace selection for consistent analysis.")
 st.markdown("- Keep exploratory or one-off runs out of core workspaces unless they serve a specific ablation question.")
 
 st.markdown("### Grouped Known/Unknown Layouts")
-st.markdown("- Grouped datasets save under `dataset/<count>_known/<variant1|variant2>/Known_<classes>/...`.")
-st.markdown("- The exact class list is still kept in the trailing `Known_<classes>` folder for compatibility.")
+st.markdown("- Grouped presets save under `dataset/<count>_known/<variant1|variant2>/` (class list in JSON).")
+st.markdown("- Older runs may still have an extra `Known_<classes>/` segment; the dashboard and readers support both.")
 
 for dataset in ("mnist", "fashion-mnist", "cifar10"):
     st.markdown(f"#### {dataset}")
@@ -83,3 +84,25 @@ for dataset in ("mnist", "fashion-mnist", "cifar10"):
     for count_folder, variant, classes in iter_grouped_known_layouts(dataset):
         class_desc = describe_known_classes(dataset, classes)
         st.markdown(f"- `{count_folder} / {variant}`: Known `{{{class_desc}}}`")
+
+st.markdown("### Large Dataset Pool Presets (CIFAR10+100)")
+st.markdown(
+    """
+| Pool | Included classes |
+| --- | --- |
+| `A` | airplane, automobile, bird, cat, deer, dog, frog, horse, ship, truck |
+| `B` | bird, cat, deer, dog, frog, horse |
+| `C` | airplane, automobile, ship, truck |
+| `D` | automobile, dog, truck |
+| `E` | airplane, automobile, dog |
+| `F` | cat, dog, truck |
+| `G` | deer, horse, truck |
+| `H` | cat, dog |
+| `I` | deer, horse |
+| `J` | dog, airplane |
+| `K` | frog, ship |
+| `L` | automobile, truck |
+| `M` | automobile, airplane |
+"""
+)
+st.markdown("- TinyImageNet large presets are temporary random pools for now.")

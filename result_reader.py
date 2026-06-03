@@ -2,20 +2,107 @@
 Read OSR result JSONs from result_dir and build LaTeX tables.
 
 Directory layout (current):
-  result_dir / method / dataset / Known_<classes> / model / optimizer / epochs_<N> / result_json / results_seed_*.json
-  result_dir / method / dataset / <group> / <variant> / Known_<classes> / model / optimizer / epochs_<N> / result_json / results_seed_*.json
+  result_dir / method / dataset / Known_<classes> / model / optimizer / epochs_<N> / hparams / ... / result_json / results_seed_*.json
+  result_dir / method / dataset / <N_known> / <variant> / model / optimizer / epochs_<N> / hparams / ... / result_json / results_seed_*.json
+  Legacy grouped trees may include an extra Known_<classes> folder under variant; readers accept both.
 
 Tables:
   - One table per (model, optimizer, metric, known_classes). Epochs are merged (no separate table per epoch).
   - Rows   = methods (vertical)
   - Cols   = dataset (epochs), e.g. mnist (20), cifar10 (100); known classes in table title.
-  - Cells  = mean ± std over seeds for that metric
+  - Cells  = mean ± std (n seeds) when n > 1; else mean only
   - All tables written to latex_table.txt
 """
 import json
 import numpy as np
 from pathlib import Path
 from collections import defaultdict
+import re
+
+
+PAIRWISE_AUROC_PREFIX = "pairwise_auroc_train_"
+PAIRWISE_AUROC_POSTHOC_PREFIX = "pairwise_auroc_"
+POSTHOC_SCORE_NAMES = ("mls", "msp", "energy", "mds")
+POSTHOC_METRIC_BASES = ("auroc", "fpr95", "aupr_in", "aupr_out")
+
+
+def _pairwise_token(value):
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    try:
+        return str(int(value))
+    except Exception:
+        return str(value)
+
+
+def pairwise_auroc_metric_key(train_class, test_class):
+    return f"{PAIRWISE_AUROC_PREFIX}{_pairwise_token(train_class)}_test_{_pairwise_token(test_class)}"
+
+
+def pairwise_auroc_posthoc_metric_key(score_name, train_class, test_class):
+    return f"{PAIRWISE_AUROC_POSTHOC_PREFIX}{score_name}_train_{_pairwise_token(train_class)}_test_{_pairwise_token(test_class)}"
+
+
+def parse_pairwise_auroc_metric_key(metric_key):
+    if not isinstance(metric_key, str):
+        return None
+    m2 = re.match(r"^pairwise_auroc_([a-zA-Z0-9_]+)_train_(all|-?\d+)_test_(all|-?\d+)$", metric_key)
+    if m2:
+        score_name = m2.group(1)
+        if score_name in POSTHOC_SCORE_NAMES:
+            train_class = m2.group(2)
+            test_class = m2.group(3)
+            train_class = "all" if train_class == "all" else int(train_class)
+            test_class = "all" if test_class == "all" else int(test_class)
+            return score_name, train_class, test_class
+    m = re.match(r"^pairwise_auroc_train_(all|-?\d+)_test_(all|-?\d+)$", metric_key)
+    if not m:
+        return None
+    train_class = m.group(1)
+    test_class = m.group(2)
+    train_class = "all" if train_class == "all" else int(train_class)
+    test_class = "all" if test_class == "all" else int(test_class)
+    return train_class, test_class
+
+
+def is_pairwise_auroc_metric(metric_key):
+    return parse_pairwise_auroc_metric_key(metric_key) is not None
+
+
+def iter_pairwise_auroc_metric_values(js):
+    yield from _iter_pairwise_payload_values(js.get("pairwise_auroc"), None)
+    yield from _iter_pairwise_payload_values(js.get("pairwise_auroc_train_all"), None)
+    posthoc_payload = js.get("pairwise_auroc_posthoc")
+    if isinstance(posthoc_payload, dict):
+        for score_name in POSTHOC_SCORE_NAMES:
+            yield from _iter_pairwise_payload_values(posthoc_payload.get(score_name), score_name)
+    posthoc_train_all = js.get("pairwise_auroc_posthoc_train_all")
+    if isinstance(posthoc_train_all, dict):
+        for score_name in POSTHOC_SCORE_NAMES:
+            yield from _iter_pairwise_payload_values(posthoc_train_all.get(score_name), score_name)
+
+
+def _iter_pairwise_payload_values(payload, score_name=None):
+    if not isinstance(payload, dict):
+        return
+    train_classes = payload.get("train_classes") or []
+    test_classes = payload.get("test_classes") or []
+    matrix = payload.get("matrix") or []
+    for row_idx, test_class in enumerate(test_classes):
+        if row_idx >= len(matrix) or not isinstance(matrix[row_idx], list):
+            continue
+        row = matrix[row_idx]
+        for col_idx, train_class in enumerate(train_classes):
+            if col_idx >= len(row):
+                continue
+            val = row[col_idx]
+            if isinstance(val, (int, float)):
+                if score_name is None:
+                    yield pairwise_auroc_metric_key(train_class, test_class), float(val)
+                else:
+                    yield pairwise_auroc_posthoc_metric_key(score_name, train_class, test_class), float(val)
 
 
 def _escape_tex(s: str) -> str:
@@ -37,11 +124,45 @@ def _method_sort_key(method: str):
     return (1, method)
 
 
+def _normalize_method_folder_for_layout(method, result_dir):
+    """
+    Main / HP ablation layouts no longer use a _kplus1 suffix on the top-level method folder
+    (integration mode is under hparams/neg_integration_*). Merge legacy paths when loading.
+
+    Also strips _kk and _contrastive suffixes for the same flat workspaces (legacy folder names).
+    Negative / SSL ablation trees keep full method folder names so k vs k+1 do not collide.
+    """
+    rd = str(result_dir or "").replace("\\", "/")
+    rd_l = rd.lower()
+    flat = (
+        "main_experiments" in rd_l
+        or "hp_ablation" in rd_l
+        or "positive_ablation" in rd_l
+        or rd_l.rstrip("/").endswith("hp_ablation")
+        or rd_l.rstrip("/").endswith("positive_ablation")
+    )
+    if not flat or not isinstance(method, str):
+        return method
+    s = method
+    for suffix in ("_contrastive", "_kplus1", "_kk"):
+        if s.endswith(suffix):
+            return s[: -len(suffix)]
+    return s
+
+
+def _strip_scale_bucket_prefix(rel_parts):
+    """Drop leading small/ or large/ when present (matches main_experiments / hp_ablation / negative_ablation layout)."""
+    rel = tuple(rel_parts)
+    if len(rel) >= 2 and rel[0] in ("small", "large"):
+        return rel[1:]
+    return rel
+
+
 def _parse_result_rel_parts(rel_parts):
     """
     Parse saved-result relative path parts for both flat and grouped known-class layouts.
     """
-    rel = tuple(rel_parts)
+    rel = _strip_scale_bucket_prefix(rel_parts)
     if len(rel) < 8:
         return None
     epochs_idx = None
@@ -74,18 +195,65 @@ def _known_folder_leaf(known_folder: str) -> str:
     return parts[-1] if parts else known_folder
 
 
+def _parse_numeric_suffix(token: str, prefix: str):
+    """Parse '<prefix><number>' tokens like 'weight_decay_0.0001'."""
+    if not isinstance(token, str) or not token.startswith(prefix):
+        return None
+    raw = token[len(prefix):].strip()
+    if raw == "":
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        return None
+
+
+def _extract_hparams_from_rel_parts(rel_parts):
+    """
+    Best-effort extraction of HP metadata from path tokens.
+    Supports segments such as:
+      batch_size_16, lr_0.001, weight_decay_0, momentum_0.9
+    """
+    out = {
+        "batch_size": None,
+        "cd_lr": None,
+        "weight_decay": None,
+        "momentum": None,
+    }
+    for part in rel_parts:
+        if not isinstance(part, str):
+            continue
+        if out["batch_size"] is None and part.startswith("batch_size_"):
+            m = re.match(r"^batch_size_(\d+)$", part)
+            if m:
+                out["batch_size"] = int(m.group(1))
+            continue
+        if out["cd_lr"] is None and part.startswith("lr_"):
+            out["cd_lr"] = _parse_numeric_suffix(part, "lr_")
+            continue
+        if out["weight_decay"] is None and part.startswith("weight_decay_"):
+            out["weight_decay"] = _parse_numeric_suffix(part, "weight_decay_")
+            continue
+        if out["momentum"] is None and part.startswith("momentum_"):
+            out["momentum"] = _parse_numeric_suffix(part, "momentum_")
+            continue
+    return out
+
+
 def load_all_results(result_dir: str = "results/main_experiments"):
     """
     Scan result_dir recursively for result_json/results_seed_*.json.
 
     Returns:
-      data[(model, optimizer, epochs)][(method, dataset, known_folder)][metric] = list of values (over seeds)
+      data[(model, optimizer, epochs, batch_size, cd_lr, weight_decay, momentum)]
+          [(method, dataset, known_folder)][metric] = list of values (over seeds)
     """
     result_path = Path(result_dir)
     if not result_path.is_dir():
         return {}
 
-    # (model, optimizer, epochs) -> (method, dataset, known_folder) -> metric -> list of values
+    # (model, optimizer, epochs, batch_size, cd_lr, weight_decay, momentum)
+    #   -> (method, dataset, known_folder) -> metric -> list of values
     data = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
 
     for json_path in result_path.rglob("result_json/results_seed_*.json"):
@@ -95,6 +263,7 @@ def load_all_results(result_dir: str = "results/main_experiments"):
             if parsed is None:
                 continue
             method, dataset, known_folder, model, optimizer, epochs_folder = parsed
+            method = _normalize_method_folder_for_layout(method, result_dir)
 
             try:
                 epochs = int(epochs_folder.replace("epochs_", ""))
@@ -104,20 +273,50 @@ def load_all_results(result_dir: str = "results/main_experiments"):
             with open(json_path, "r") as f:
                 js = json.load(f)
 
-            batch_size = js.get("batch_size")
-            cd_lr = js.get("cd_lr")
-            config_key = (model, optimizer, epochs, batch_size, cd_lr)
+            hp_from_path = _extract_hparams_from_rel_parts(rel)
+            batch_size = js.get("batch_size", hp_from_path["batch_size"])
+            cd_lr = js.get("cd_lr", hp_from_path["cd_lr"])
+            weight_decay = js.get("weight_decay", hp_from_path["weight_decay"])
+            momentum = js.get("momentum", hp_from_path["momentum"])
+            config_key = (model, optimizer, epochs, batch_size, cd_lr, weight_decay, momentum)
             row_col_key = (method, dataset, known_folder)
 
-            # Metrics saved by main.py (known_accuracy, auroc, aupr_in, aupr_out, unknown_accuracy, BLS, EVT, oscr, fpr95)
             metric_keys = (
-                "known_accuracy", "auroc", "aupr_in", "aupr_out", "unknown_accuracy",
-                "unknown_accuracy_bls", "unknown_accuracy_evt", "oscr", "fpr95",
+                "cs_accuracy",
+                "os_accuracy",
+                "unknown_accuracy",
+                "auroc",
+                "auroc_mls",
+                "auroc_msp",
+                "auroc_energy",
+                "auroc_mds",
+                "aupr_in",
+                "aupr_out",
+                "aupr_in_mls",
+                "aupr_in_msp",
+                "aupr_in_energy",
+                "aupr_in_mds",
+                "aupr_out_mls",
+                "aupr_out_msp",
+                "aupr_out_energy",
+                "aupr_out_mds",
+                "oscr",
+                "fpr95",
+                "fpr95_mls",
+                "fpr95_msp",
+                "fpr95_energy",
+                "fpr95_mds",
+                "os_accuracy_bls",
+                "os_accuracy_evt",
+                "unknown_accuracy_bls",
+                "unknown_accuracy_evt",
             )
             for key in metric_keys:
-                val = js.get(key)
-                if isinstance(val, (int, float)):
-                    data[config_key][row_col_key][key].append(float(val))
+                val = metric_value_from_result_json(js, key)
+                if val is not None:
+                    data[config_key][row_col_key][key].append(val)
+            for key, val in iter_pairwise_auroc_metric_values(js):
+                data[config_key][row_col_key][key].append(val)
         except Exception as e:
             print(f"Skip {json_path}: {e}")
             continue
@@ -125,14 +324,105 @@ def load_all_results(result_dir: str = "results/main_experiments"):
     return dict(data)
 
 
+def metric_value_from_result_json(js: dict, metric_key: str):
+    """Extract one metric from a results_seed JSON using canonical keys only."""
+
+    def _f(v):
+        return float(v) if isinstance(v, (int, float)) else None
+
+    if metric_key == "cs_accuracy":
+        return _f(js.get("cs_accuracy"))
+    if metric_key == "os_accuracy":
+        return _f(js.get("os_accuracy"))
+    if metric_key == "unknown_accuracy":
+        if "os_accuracy" in js or "cs_accuracy" in js:
+            return _f(js.get("unknown_accuracy"))
+        return None
+    if metric_key == "os_accuracy_bls":
+        return _f(js.get("os_accuracy_bls"))
+    if metric_key == "os_accuracy_evt":
+        return _f(js.get("os_accuracy_evt"))
+    if metric_key == "unknown_accuracy_bls":
+        if "os_accuracy_bls" in js:
+            return _f(js.get("unknown_accuracy_bls"))
+        return None
+    if metric_key == "unknown_accuracy_evt":
+        if "os_accuracy_evt" in js:
+            return _f(js.get("unknown_accuracy_evt"))
+        return None
+    posthoc = _posthoc_metric_from_key(js, metric_key)
+    if posthoc is not None:
+        return posthoc
+    pair = parse_pairwise_auroc_metric_key(metric_key)
+    if pair is not None:
+        if len(pair) == 3:
+            score_name, train_class, test_class = pair
+            target_key = pairwise_auroc_posthoc_metric_key(score_name, train_class, test_class)
+        else:
+            train_class, test_class = pair
+            target_key = pairwise_auroc_metric_key(train_class, test_class)
+        for key, val in iter_pairwise_auroc_metric_values(js):
+            if key == target_key:
+                return val
+        return None
+    return _f(js.get(metric_key))
+
+
+def _posthoc_metric_from_key(js: dict, metric_key: str):
+    if not isinstance(metric_key, str):
+        return None
+    posthoc = js.get("posthoc_metrics")
+    if not isinstance(posthoc, dict):
+        return None
+    for base in POSTHOC_METRIC_BASES:
+        prefix = f"{base}_"
+        if not metric_key.startswith(prefix):
+            continue
+        score_name = metric_key[len(prefix):]
+        if score_name not in POSTHOC_SCORE_NAMES:
+            continue
+        payload = posthoc.get(score_name)
+        if isinstance(payload, dict):
+            val = payload.get(base)
+            return float(val) if isinstance(val, (int, float)) else None
+    return None
+
+
 def aggregate_seeds(values):
-    """Return (mean, std) for a list of values. std=0 if single value."""
+    """Return (mean, std, n) for a list of values. n = number of seeds; std=0 if n<=1."""
     if not values:
-        return None, None
+        return None, None, 0
     arr = np.array(values, dtype=float)
+    n = int(len(arr))
     mean = float(np.mean(arr))
-    std = float(np.std(arr)) if len(arr) > 1 else 0.0
-    return mean, std
+    std = float(np.std(arr)) if n > 1 else 0.0
+    return mean, std, n
+
+
+def unpack_aggregate_seeds(values):
+    """Return (mean, std, n); accepts aggregate_seeds output whether it is 2- or 3-tuple (older installs)."""
+    out = aggregate_seeds(values)
+    if isinstance(out, (tuple, list)) and len(out) == 3:
+        return out[0], out[1], out[2]
+    if isinstance(out, (tuple, list)) and len(out) == 2:
+        mean, std = out
+        n = len(values) if values else 0
+        return mean, std, n
+    return None, None, 0
+
+
+def format_mean_std_cell(mean, std, n, decimals=2):
+    """
+    Format a results table cell: mean only if n<=1; otherwise mean ± std (n seeds).
+    """
+    if mean is None:
+        return "—"
+    fmt = f"{{:.{decimals}f}}"
+    mstr = fmt.format(mean)
+    if n is not None and n > 1:
+        sstr = fmt.format(std if std is not None else 0.0)
+        return f"{mstr} ± {sstr} (n={n})"
+    return mstr
 
 
 def _known_folder_to_title(known_folder: str) -> str:
@@ -221,7 +511,7 @@ def build_latex_table_for_config(
         best = None
         for method in methods_order:
             vals = data_config.get((method, dataset, epochs), {}).get(metric, [])
-            mean, _ = aggregate_seeds(vals)
+            mean, _, _ = unpack_aggregate_seeds(vals)
             if mean is None:
                 continue
             if best is None or mean > best:
@@ -244,12 +534,12 @@ def build_latex_table_for_config(
         row_cells = [f"{_escape_tex(method)}"]
         for col_idx, (dataset, epochs) in enumerate(columns_order):
             vals = data_config.get((method, dataset, epochs), {}).get(metric, [])
-            mean, std = aggregate_seeds(vals)
+            mean, std, n = unpack_aggregate_seeds(vals)
             if mean is None:
                 cell = "x"
             else:
-                if std > 0:
-                    val_str = f"{mean:.2f} $\\pm$ {std:.2f}"
+                if n > 1:
+                    val_str = f"{mean:.2f} $\\pm$ {std:.2f} \\,(n={n})"
                 else:
                     val_str = f"{mean:.2f}"
                 if col_max[col_idx] is not None and mean == col_max[col_idx]:
@@ -287,16 +577,16 @@ def main():
         print("No configurations with data found.")
         return
 
-    # Only known_accuracy and AUROC tables; SimpleCNN2 only; adam and sgd only
+    # CS accuracy and AUROC tables; SimpleCNN2 only; adam and sgd only
     MODEL_FILTER = "SimpleCNN2"
     OPTIMIZER_FILTER = ("adam", "sgd")
     metrics_info = [
-        ("known_accuracy", "Known-class accuracy (\\%)"),
+        ("cs_accuracy", "CS accuracy (closed-set, \\%)"),
         ("auroc", "AUROC"),
     ]
 
     all_lines = []
-    # First all known_accuracy tables, then all AUROC tables
+    # First all CS-accuracy tables, then all AUROC tables
     for metric_key, metric_label in metrics_info:
         # Sort configs by (model, optimizer); filter to SimpleCNN2, adam/sgd
         for (model, optimizer) in sorted(configs.keys(), key=lambda x: (x[0], x[1])):

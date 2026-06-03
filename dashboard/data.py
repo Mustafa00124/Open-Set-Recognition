@@ -74,9 +74,19 @@ def get_queue_experiments_for_runner(queue_id):
     return db.get_queue_experiments_for_runner(queue_id)
 
 
-def append_queue_result(queue_id, sweep_id, exp_index, status, log_snippet=None):
+def append_queue_result(queue_id, sweep_id, exp_index, status, log_snippet=None, wall_seconds=None):
     """Record one completed or failed experiment."""
-    return db.append_queue_result(queue_id, sweep_id, exp_index, status, log_snippet)
+    return db.append_queue_result(queue_id, sweep_id, exp_index, status, log_snippet, wall_seconds=wall_seconds)
+
+
+def get_queue_timing_stats(queue_id):
+    """Total and per-sweep sum of experiment wall_seconds for this queue."""
+    return db.get_queue_timing_stats(queue_id)
+
+
+def load_timing_events_flat():
+    """queue_results joined to experiment configs (for analytics Time tab)."""
+    return db.load_timing_events_flat()
 
 
 def clear_queue_results(queue_id):

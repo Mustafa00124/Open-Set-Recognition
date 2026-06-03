@@ -1,12 +1,14 @@
 """
 Central definitions for grouped known-class layouts used in saved result paths.
 
-Structure:
-  GROUPED_KNOWN_LAYOUTS[dataset][count_folder][variant] -> tuple of class indices
+Grouped presets save under ``<dataset>/<N_known>/<variantX>/`` (no ``Known_*`` segment).
+Class indices are stored in result JSON ``known_classes``. Legacy trees may still use
+``<N_known>/<variantX>/<Known_i_j_...>/``; readers try the new path first, then legacy.
 
 Layouts are loaded from experiments/known_class_config.json when present; edit that
 file to change which classes are known/unknown for each preset (1_known..9_known,
-variant1 and variant2 per dataset).
+variant1 and variant2 per dataset). CIFAR-100 and Tiny ImageNet define 50_known and
+100_known in addition to 1..9; other datasets omit those larger presets.
 """
 
 import copy
@@ -43,7 +45,42 @@ def _load_grouped_known_layouts() -> Dict[str, Dict[str, Dict[str, Tuple[int, ..
                         result.setdefault(dataset, {}).setdefault(count_folder, {})[variant] = data[dataset][count_folder][variant]
         except (json.JSONDecodeError, OSError, TypeError):
             pass
-    return result
+    return _normalize_layout_counts(result)
+
+
+def _allowed_counts_for_dataset(dataset: str, max_classes: int) -> set:
+    # Requested preset family: 1..9 plus 50 and 100.
+    # Keep only counts that are valid for the dataset class budget.
+    base = set(range(1, 10)) | {50, 100}
+    # Hybrid CIFAR-10-vs-100 uses a fixed 10-known setup in practice.
+    if str(dataset).lower() == "cifar10-100":
+        base.add(10)
+    return {k for k in base if k <= int(max_classes)}
+
+
+def _normalize_layout_counts(layouts: Dict[str, Dict[str, Dict[str, Tuple[int, ...]]]]):
+    normalized = copy.deepcopy(layouts)
+    dataset_class_budget = {
+        "mnist": 10,
+        "fashion-mnist": 10,
+        "cifar10": 10,
+        "cifar10-100": 10,
+        "svhn": 10,
+        "cifar100": 100,
+        "tiny-imagenet": 200,
+    }
+    for ds_name, by_count in list(normalized.items()):
+        ds_key = str(ds_name).lower()
+        class_names = DATASET_CLASS_NAMES.get(ds_key, {})
+        class_budget = len(class_names) if class_names else int(dataset_class_budget.get(ds_key, 0))
+        if class_budget <= 0:
+            continue
+        allowed = _allowed_counts_for_dataset(ds_key, class_budget)
+        keep_counts = {f"{k}_known" for k in allowed}
+        for count_folder in list(by_count.keys()):
+            if count_folder not in keep_counts:
+                del by_count[count_folder]
+    return normalized
 
 
 DATASET_CLASS_NAMES = {
@@ -83,7 +120,156 @@ DATASET_CLASS_NAMES = {
         8: "ship",
         9: "truck",
     },
+    # Known labels are CIFAR-10 IDs only; CIFAR-100 side uses disjoint eval labels (see dataloader).
+    "cifar10-100": {
+        0: "airplane",
+        1: "automobile",
+        2: "bird",
+        3: "cat",
+        4: "deer",
+        5: "dog",
+        6: "frog",
+        7: "horse",
+        8: "ship",
+        9: "truck",
+    },
+    # SVHN: digit classes 0–9 (same indices as MNIST-style labels).
+    "svhn": {
+        0: "0",
+        1: "1",
+        2: "2",
+        3: "3",
+        4: "4",
+        5: "5",
+        6: "6",
+        7: "7",
+        8: "8",
+        9: "9",
+    },
 }
+
+CIFAR100_CLASS_NAMES = [
+    "apple",
+    "aquarium_fish",
+    "baby",
+    "bear",
+    "beaver",
+    "bed",
+    "bee",
+    "beetle",
+    "bicycle",
+    "bottle",
+    "bowl",
+    "boy",
+    "bridge",
+    "bus",
+    "butterfly",
+    "camel",
+    "can",
+    "castle",
+    "caterpillar",
+    "cattle",
+    "chair",
+    "chimpanzee",
+    "clock",
+    "cloud",
+    "cockroach",
+    "couch",
+    "crab",
+    "crocodile",
+    "cup",
+    "dinosaur",
+    "dolphin",
+    "elephant",
+    "flatfish",
+    "forest",
+    "fox",
+    "girl",
+    "hamster",
+    "house",
+    "kangaroo",
+    "keyboard",
+    "lamp",
+    "lawn_mower",
+    "leopard",
+    "lion",
+    "lizard",
+    "lobster",
+    "man",
+    "maple_tree",
+    "motorcycle",
+    "mountain",
+    "mouse",
+    "mushroom",
+    "oak_tree",
+    "orange",
+    "orchid",
+    "otter",
+    "palm_tree",
+    "pear",
+    "pickup_truck",
+    "pine_tree",
+    "plain",
+    "plate",
+    "poppy",
+    "porcupine",
+    "possum",
+    "rabbit",
+    "raccoon",
+    "ray",
+    "road",
+    "rocket",
+    "rose",
+    "sea",
+    "seal",
+    "shark",
+    "shrew",
+    "skunk",
+    "skyscraper",
+    "snail",
+    "snake",
+    "spider",
+    "squirrel",
+    "streetcar",
+    "sunflower",
+    "sweet_pepper",
+    "table",
+    "tank",
+    "telephone",
+    "television",
+    "tiger",
+    "tractor",
+    "train",
+    "trout",
+    "tulip",
+    "turtle",
+    "wardrobe",
+    "whale",
+    "willow_tree",
+    "wolf",
+    "woman",
+    "worm",
+]
+
+
+def describe_class_name(dataset: str, class_id: int) -> str:
+    """Return a human-readable class name for a dataset-specific class id."""
+    dataset_key = str(dataset).lower()
+    cls = int(class_id)
+    if dataset_key == "cifar10-100":
+        if 0 <= cls < 10:
+            return DATASET_CLASS_NAMES["cifar10"].get(cls, str(cls))
+        if 10 <= cls < 110:
+            idx = cls - 10
+            if 0 <= idx < len(CIFAR100_CLASS_NAMES):
+                return CIFAR100_CLASS_NAMES[idx]
+            return str(cls)
+    if dataset_key == "cifar100":
+        if 0 <= cls < len(CIFAR100_CLASS_NAMES):
+            return CIFAR100_CLASS_NAMES[cls]
+        return str(cls)
+    names = DATASET_CLASS_NAMES.get(dataset_key, {})
+    return names.get(cls, str(cls))
 
 
 _BUILTIN_LAYOUTS: Dict[str, Dict[str, Dict[str, Tuple[int, ...]]]] = {
@@ -120,7 +306,46 @@ _BUILTIN_LAYOUTS: Dict[str, Dict[str, Dict[str, Tuple[int, ...]]]] = {
         "8_known": {"variant1": (0, 1, 2, 3, 5, 6, 7, 8), "variant2": (0, 1, 2, 4, 5, 6, 7, 9)},
         "9_known": {"variant1": (0, 1, 2, 3, 4, 5, 7, 8, 9), "variant2": (0, 1, 2, 4, 5, 6, 7, 8, 9)},
     },
+    # Same 1–9_known structure as CIFAR-10 (10 classes); SVHN uses digit labels 0–9.
+    "svhn": {
+        "1_known": {"variant1": (6,), "variant2": (3,)},
+        "2_known": {"variant1": (0, 7), "variant2": (2, 9)},
+        "3_known": {"variant1": (1, 4, 8), "variant2": (3, 5, 6)},
+        "4_known": {"variant1": (1, 3, 5, 9), "variant2": (0, 1, 4, 6)},
+        "5_known": {"variant1": (0, 2, 4, 6, 8), "variant2": (1, 3, 5, 7, 9)},
+        "6_known": {"variant1": (0, 2, 4, 6, 7, 8), "variant2": (2, 3, 5, 7, 8, 9)},
+        "7_known": {"variant1": (0, 1, 2, 4, 5, 7, 9), "variant2": (1, 2, 3, 5, 6, 8, 9)},
+        "8_known": {"variant1": (0, 1, 2, 3, 5, 6, 7, 8), "variant2": (0, 1, 2, 4, 5, 6, 7, 9)},
+        "9_known": {"variant1": (0, 1, 2, 3, 4, 5, 7, 8, 9), "variant2": (0, 1, 2, 4, 5, 6, 7, 8, 9)},
+    },
 }
+
+
+def _large_class_dataset_known_layouts(num_classes: int) -> Dict[str, Dict[str, Tuple[int, ...]]]:
+    """
+    Presets for datasets with many classes: 1..9 known plus 50 and 100 where
+    ``num_classes`` allows. variant1 = lowest-index classes; variant2 = highest-index.
+    """
+    out: Dict[str, Dict[str, Tuple[int, ...]]] = {}
+    for k in range(1, 10):
+        out[f"{k}_known"] = {
+            "variant1": tuple(range(k)),
+            "variant2": tuple(range(num_classes - k, num_classes)),
+        }
+    for k in (50, 100):
+        if k > num_classes:
+            continue
+        out[f"{k}_known"] = {
+            "variant1": tuple(range(k)),
+            "variant2": tuple(range(num_classes - k, num_classes)),
+        }
+    return out
+
+
+_BUILTIN_LAYOUTS["cifar100"] = _large_class_dataset_known_layouts(100)
+_BUILTIN_LAYOUTS["tiny-imagenet"] = _large_class_dataset_known_layouts(200)
+_BUILTIN_LAYOUTS["cifar10-100"] = copy.deepcopy(_BUILTIN_LAYOUTS["cifar10"])
+_BUILTIN_LAYOUTS["cifar10-100"]["10_known"] = {"variant1": tuple(range(10))}
 
 GROUPED_KNOWN_LAYOUTS: Dict[str, Dict[str, Dict[str, Tuple[int, ...]]]] = _load_grouped_known_layouts()
 
@@ -157,13 +382,44 @@ def get_grouped_known_layout(dataset: str, known_classes: Iterable[int]) -> Opti
 
 
 def get_known_path_parts(dataset: str, known_classes: Iterable[int]) -> List[str]:
+    """
+    Path segments under result_dir/<method>/<dataset>/ for saving runs.
+
+    - Grouped presets (``N_known/variantX``): 1..9 on all built-in datasets; 20 and 50
+      only on cifar100 and tiny-imagenet. Uses ``N_known/variantX`` only (no ``Known_*`` folder).
+      Exact class indices remain in results JSON ``known_classes`` (no redundant ``Known_*`` folder).
+    - Ungrouped / ad-hoc class lists: single segment ``Known_i_j_...`` (unchanged).
+    """
     known_classes = [int(c) for c in known_classes]
+    dataset_key = str(dataset).lower()
+    if dataset_key in ("cifar10+cifar100", "cifar10-100") and len(known_classes) == 110:
+        return ["Known_110"]
     known_folder = "Known_" + "_".join(str(c) for c in known_classes)
     layout = get_grouped_known_layout(dataset, known_classes)
     if layout is None:
         return [known_folder]
     count_folder, variant = layout
-    return [count_folder, variant, known_folder]
+    return [count_folder, variant]
+
+
+def iter_known_rel_paths_for_results(dataset: str, known_classes: Iterable[int]) -> List[str]:
+    """
+    Relative paths under <dataset>/ when resolving saved runs (new layout first, then legacy).
+
+    Legacy grouped runs used ``N_known/variantX/Known_i_j_...``; readers should try
+    ``iter_known_rel_paths_for_results`` in order until a file is found.
+    """
+    kc = [int(c) for c in known_classes]
+    primary = "/".join(get_known_path_parts(dataset, kc))
+    layout = get_grouped_known_layout(dataset, kc)
+    if layout is None:
+        return [primary]
+    known_leaf = "Known_" + "_".join(str(c) for c in kc)
+    cf, var = layout
+    legacy = f"{cf}/{var}/{known_leaf}"
+    if legacy == primary:
+        return [primary]
+    return [primary, legacy]
 
 
 def describe_known_classes(dataset: str, known_classes: Iterable[int]) -> str:

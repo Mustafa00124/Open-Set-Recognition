@@ -2,16 +2,28 @@
 Queue runner: runs one queue's experiments sequentially.
 Invoked as: python runner.py --queue_id=<id>
 Multiple queues can run in parallel (one process per queue).
-Uses SQLite (via data layer); completed/failed stored by ref.
+
+Local queues: SQLite via data layer; subprocess main.py per experiment.
+
+Cloud queues (id prefix cloud-): training runs on a remote Ubuntu GPU host over SSH
+(see dashboard/cloud_ssh.py). Results are pulled with scp, then main.py --eval_only
+runs locally unless OSR_REMOTE_EVAL_LOCALLY=0. Set OSR_SSH_DELETE_REMOTE_AFTER_SUCCESS=1
+to remove the remote job folder after a successful pull and (if applicable) local eval.
 """
 import argparse
+import json
 import os
 import re
+import shlex
 import subprocess
 import sys
+import threading
 import time
-from pathlib import Path
+import uuid
+from pathlib import Path, PurePosixPath
 from datetime import datetime
+
+import shutil
 
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 
@@ -24,12 +36,34 @@ if _root not in sys.path:
     sys.path.insert(0, _root)
 
 try:
+    from dashboard import cloud_queues_local as cloud_q
     from dashboard import data
+    from dashboard.cloud_ssh import (
+        CloudSSHError,
+        SSHConfig,
+        build_remote_exec_argv,
+        build_remote_shell_command,
+        delete_remote_run_dir,
+        find_leaf_run_dir_with_model_weights,
+        scp_pull_dir,
+    )
 except ImportError:
+    import cloud_queues_local as cloud_q
     import data
+    from cloud_ssh import (
+        CloudSSHError,
+        SSHConfig,
+        build_remote_exec_argv,
+        build_remote_shell_command,
+        delete_remote_run_dir,
+        find_leaf_run_dir_with_model_weights,
+        scp_pull_dir,
+    )
 
 
 def queue_cancel_requested(queue_id):
+    if cloud_q.is_cloud_queue_id(queue_id):
+        return cloud_q.cloud_queue_cancel_requested(queue_id)
     q = data.get_queue(queue_id)
     return q and q.get("cancel_requested") is True
 
@@ -64,10 +98,16 @@ def build_cmd(config, project_root, progress_file=None):
         "--known_classes", config["known_classes"],
         "--method", config["method"],
         "--batch-size", str(config["batch_size"]),
+        "--num_workers", str(config.get("num_workers", 8)),
         "--cd_lr", str(config["cd_lr"]),
         "--epochs_classifier", str(config["epochs_classifier"]),
         "--model", config["model"],
         "--optimizer", config["optimizer"],
+        "--weight_decay", str(config.get("weight_decay", 0.0)),
+        "--dropout", str(config.get("dropout", 0.0)),
+        "--label_smoothing", str(config.get("label_smoothing", 0.0)),
+        "--sampling_mode", str(config.get("sampling_mode", "uniform")),
+        "--use_batchnorm", str(int(config.get("use_batchnorm", 1))),
         "--momentum", str(config["momentum"]),
         "--grid_size", str(config["grid_size"]),
         "--device", config["device"],
@@ -97,7 +137,257 @@ def build_cmd(config, project_root, progress_file=None):
         cmd.append("--no_bls_evt")
     if progress_file:
         cmd.extend(["--progress_file", str(progress_file)])
+    pool = str(config.get("pool", "") or "").strip()
+    pool_version = str(config.get("pool_version", "") or "").strip()
+    if pool:
+        cmd.extend(["--pool", pool])
+    if pool_version:
+        cmd.extend(["--pool_version", pool_version])
+    max_per_class = int(config.get("max_train_samples_per_known_class", 0) or 0)
+    if max_per_class > 0:
+        cmd.extend(["--max_train_samples_per_known_class", str(max_per_class)])
+    max_test_per_class = int(config.get("max_test_samples_per_known_class", 0) or 0)
+    if max_test_per_class > 0:
+        cmd.extend(["--max_test_samples_per_known_class", str(max_test_per_class)])
+    m_run = str(config.get("method", "")).strip()
+    if m_run in ("openmix", "openmix_og", "openmix_bank", "openmix_bank_ra"):
+        cmd.extend(["--openmix_max_grabcut", str(int(config.get("openmix_max_grabcut", 32)))])
+    if m_run in ("openmix_bank", "openmix_bank_ra"):
+        oa = config.get("openmix_bank_active_augs")
+        if oa is not None and str(oa).strip():
+            cmd.extend(["--openmix_bank_active_augs", str(oa).strip()])
     return cmd
+
+
+def _json_safe_config(config):
+    try:
+        return json.loads(json.dumps(config, default=str))
+    except Exception:
+        return {str(k): str(v) for k, v in dict(config).items()}
+
+
+def _ssh_delete_remote_after_success(scfg, remote_dir_pull: str, log_fh) -> None:
+    """If OSR_SSH_DELETE_REMOTE_AFTER_SUCCESS is set, rm -rf the remote job tree (best-effort log on failure)."""
+    if str(os.environ.get("OSR_SSH_DELETE_REMOTE_AFTER_SUCCESS", "0")).lower() not in (
+        "1",
+        "true",
+        "yes",
+        "y",
+    ):
+        return
+    try:
+        delete_remote_run_dir(scfg, remote_dir_pull)
+        _emit(
+            "[SSH remote] Deleted remote run directory (OSR_SSH_DELETE_REMOTE_AFTER_SUCCESS).\n",
+            log_fh=log_fh,
+        )
+    except CloudSSHError as exc:
+        _emit(f"[SSH remote] Warning: remote cleanup failed: {exc}\n", log_fh=log_fh)
+
+
+def build_eval_only_cmd(config, project_root, run_dir: Path):
+    return [
+        sys.executable,
+        str(project_root / "main.py"),
+        "--eval_only",
+        "--run_dir",
+        str(run_dir.resolve()),
+        "--init_seed",
+        str(config["init_seed"]),
+        "--datadir",
+        str(config.get("datadir", "./data")),
+        "--device",
+        str(config.get("device", "cpu")),
+    ]
+
+
+def run_one_experiment_remote(
+    queue_id,
+    sweep_id,
+    exp_index,
+    config,
+    project_root,
+    progress_file=None,
+    cancel_check=None,
+    log_fh=None,
+):
+    """
+    Run training on the remote GPU host via SSH, pull the result directory with scp, then
+    optionally run main.py --eval_only locally (OSR_REMOTE_EVAL_LOCALLY, default on).
+    """
+    _emit("\n[SSH remote] Preparing run...\n", log_fh=log_fh)
+    try:
+        scfg = SSHConfig.from_env()
+    except CloudSSHError as exc:
+        return False, str(exc)
+
+    safe = re.sub(r"[^a-zA-Z0-9_.-]+", "_", f"{queue_id}_{sweep_id}_{exp_index}")[:100]
+    run_tag = f"{safe}_{uuid.uuid4().hex[:8]}"
+    forced_rel = f"results/ssh_queue_runs/{run_tag}".replace("\\", "/")
+
+    cfg = _json_safe_config(config)
+    cfg["result_dir"] = forced_rel
+
+    remote_root = PurePosixPath(scfg.remote_root)
+    remote_prog = str(remote_root / forced_rel / "progress.json")
+
+    local_cmd = build_cmd(cfg, project_root, progress_file=remote_prog)
+    rem_argv = build_remote_exec_argv(local_cmd, scfg)
+    remote_shell = build_remote_shell_command(rem_argv, scfg)
+
+    poll_s = float(os.environ.get("OSR_REMOTE_POLL_INTERVAL", "5"))
+    stop_ev = threading.Event()
+    rpq = shlex.quote(remote_prog)
+
+    def _poll_remote_progress():
+        while not stop_ev.wait(poll_s):
+            if cancel_check and cancel_check():
+                break
+            try:
+                poll_cmd = [
+                    *scfg.ssh_base(),
+                    "bash",
+                    "-lc",
+                    f"test -f {rpq} && cat {rpq} || true",
+                ]
+                cp = subprocess.run(
+                    poll_cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=45,
+                    check=False,
+                )
+                if progress_file and cp.stdout and cp.returncode == 0:
+                    pf = Path(progress_file) if not isinstance(progress_file, Path) else progress_file
+                    txt = cp.stdout.strip()
+                    if txt:
+                        pf.write_text(txt + "\n", encoding="utf-8")
+            except Exception:
+                pass
+
+    poller = threading.Thread(target=_poll_remote_progress, daemon=True)
+    poller.start()
+
+    _emit(f"[SSH remote] Training on {scfg.target()} (remote {forced_rel})...\n", log_fh=log_fh)
+    proc = subprocess.Popen(
+        [*scfg.ssh_base(), remote_shell],
+        cwd=str(project_root),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        env={**os.environ, "KMP_DUPLICATE_LIB_OK": "TRUE", "PYTHONUNBUFFERED": "1"},
+    )
+    captured_chars = []
+    capture_limit = 32000
+
+    def _stream_reader():
+        stream = proc.stdout
+        if stream is None:
+            return
+        while True:
+            ch = stream.read(1)
+            if ch == "":
+                break
+            _emit(ch, log_fh=log_fh, flush=(ch in ("\r", "\n")))
+            if len(captured_chars) < capture_limit:
+                captured_chars.append(ch)
+
+    reader_t = threading.Thread(target=_stream_reader, daemon=True)
+    reader_t.start()
+
+    while True:
+        if cancel_check and cancel_check():
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            stop_ev.set()
+            poller.join(timeout=3)
+            reader_t.join(timeout=2)
+            return False, "(cancelled)"
+
+        ret = proc.poll()
+        if ret is not None:
+            reader_t.join(timeout=3)
+            stop_ev.set()
+            poller.join(timeout=3)
+            log = "".join(captured_chars)
+            if ret != 0:
+                return False, f"ssh remote training failed rc={ret}\n{log[-6000:]}"
+            break
+
+        time.sleep(0.12)
+
+    remote_dir_pull = str(PurePosixPath(scfg.remote_root) / forced_rel)
+    local_pull_root = (Path(project_root) / forced_rel).resolve()
+    _emit("[SSH remote] Pulling results (scp -r)...\n", log_fh=log_fh)
+    try:
+        scp_pull_dir(scfg, remote_dir_pull, local_pull_root)
+    except CloudSSHError as exc:
+        return False, str(exc)
+
+    try:
+        run_dir = find_leaf_run_dir_with_model_weights(local_pull_root)
+    except CloudSSHError as exc:
+        return False, str(exc)
+
+    do_eval = str(os.environ.get("OSR_REMOTE_EVAL_LOCALLY", "1")).lower() in ("1", "true", "yes", "y")
+    if not do_eval:
+        _emit("[SSH remote] Skipping local eval (OSR_REMOTE_EVAL_LOCALLY=0).\n", log_fh=log_fh)
+        _ssh_delete_remote_after_success(scfg, remote_dir_pull, log_fh)
+        return True, f"remote_ok run_dir={run_dir}"
+
+    _emit("[SSH remote] Running local eval_only...\n", log_fh=log_fh)
+    cmd = build_eval_only_cmd(config, project_root, run_dir)
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(project_root),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        env={**os.environ, "KMP_DUPLICATE_LIB_OK": "TRUE", "PYTHONUNBUFFERED": "1"},
+    )
+    captured_chars = []
+    capture_limit = 16000
+
+    def _stream_reader():
+        stream = proc.stdout
+        if stream is None:
+            return
+        while True:
+            ch = stream.read(1)
+            if ch == "":
+                break
+            _emit(ch, log_fh=log_fh, flush=(ch in ("\r", "\n")))
+            if len(captured_chars) < capture_limit:
+                captured_chars.append(ch)
+
+    reader_t = threading.Thread(target=_stream_reader, daemon=True)
+    reader_t.start()
+
+    while True:
+        if cancel_check and cancel_check():
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            reader_t.join(timeout=2)
+            return False, "(cancelled during eval_only)"
+
+        ret = proc.poll()
+        if ret is not None:
+            reader_t.join(timeout=2)
+            log = "".join(captured_chars)
+            ok = ret == 0
+            if ok:
+                _ssh_delete_remote_after_success(scfg, remote_dir_pull, log_fh)
+            return ok, (log if ok else f"eval_only failed rc={ret}\n{log}")
+
+        time.sleep(0.1)
 
 
 def run_one_experiment(config, project_root, progress_file=None, cancel_check=None, log_fh=None):
@@ -111,19 +401,26 @@ def run_one_experiment(config, project_root, progress_file=None, cancel_check=No
         bufsize=1,
         env={**os.environ, "KMP_DUPLICATE_LIB_OK": "TRUE", "PYTHONUNBUFFERED": "1"},
     )
-    captured = []
+    captured_chars = []
+    capture_limit = 16000
+
+    def _stream_reader():
+        stream = proc.stdout
+        if stream is None:
+            return
+        while True:
+            ch = stream.read(1)
+            if ch == "":
+                break
+            # Preserve carriage returns so tqdm can overwrite in-place in the queue terminal.
+            _emit(ch, log_fh=log_fh, flush=(ch in ("\r", "\n")))
+            if len(captured_chars) < capture_limit:
+                captured_chars.append(ch)
+
+    reader_t = threading.Thread(target=_stream_reader, daemon=True)
+    reader_t.start()
 
     while True:
-        line = proc.stdout.readline() if proc.stdout else ""
-        if line:
-            # Live terminal output.
-            _emit(line, log_fh=None, flush=True)
-            # Filter noisy progress bars from persisted logs.
-            if log_fh is not None and not _is_progress_bar_line(line):
-                log_fh.write(line)
-                log_fh.flush()
-            if len(captured) < 200:
-                captured.append(line)
 
         if cancel_check and cancel_check():
             proc.terminate()
@@ -131,19 +428,13 @@ def run_one_experiment(config, project_root, progress_file=None, cancel_check=No
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
+            reader_t.join(timeout=2)
             return False, "(cancelled)"
 
         ret = proc.poll()
         if ret is not None:
-            if proc.stdout:
-                for trailing in proc.stdout.readlines():
-                    _emit(trailing, log_fh=None, flush=True)
-                    if log_fh is not None and not _is_progress_bar_line(trailing):
-                        log_fh.write(trailing)
-                        log_fh.flush()
-                    if len(captured) < 200:
-                        captured.append(trailing)
-            return ret == 0, "".join(captured)
+            reader_t.join(timeout=2)
+            return ret == 0, "".join(captured_chars)
 
         time.sleep(0.1)
 
@@ -158,7 +449,18 @@ def main():
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)
     delete_success_log = str(os.environ.get("OSR_DELETE_SUCCESS_LOG", "1")).lower() in ("1", "true", "yes", "y")
 
-    queue = data.get_queue(queue_id)
+    is_cloud = cloud_q.is_cloud_queue_id(queue_id)
+    if is_cloud:
+        queue = cloud_q.get_cloud_queue(queue_id)
+
+        def uq(**kwargs):
+            return cloud_q.update_cloud_queue(queue_id, **kwargs)
+    else:
+        queue = data.get_queue(queue_id)
+
+        def uq(**kwargs):
+            return data.update_queue(queue_id, **kwargs)
+
     exit_code = 0
 
     with open(log_path, "w", encoding="utf-8") as log_fh:
@@ -171,12 +473,15 @@ def main():
             _emit(f"Queue {queue_id} is not in running state.\n", log_fh=log_fh)
             exit_code = 1
         else:
-            experiments = data.get_queue_experiments_for_runner(queue_id)
+            if is_cloud:
+                experiments = cloud_q.get_cloud_queue_experiments_for_runner(queue_id, data.get_sweep_experiments)
+            else:
+                experiments = data.get_queue_experiments_for_runner(queue_id)
             current_index = queue.get("current_index", 0)
             total = len(experiments)
             progress_file = DASHBOARD_DIR / f"current_progress_{queue_id}.json"
 
-            data.update_queue(queue_id, runner_pid=os.getpid())
+            uq(runner_pid=os.getpid())
 
             completed_count = 0
             failed_count = 0
@@ -186,13 +491,15 @@ def main():
 
             for i in range(current_index, total):
                 if queue_cancel_requested(queue_id):
-                    data.update_queue(
-                        queue_id,
+                    uq(
                         status="cancelled",
                         current_index=i,
                         current=None,
+                        current_sweep_id=None,
+                        current_exp_index=None,
                         ended_at=datetime.now().isoformat(),
                         cancel_requested=False,
+                        runner_pid=None,
                     )
                     if progress_file.exists():
                         try:
@@ -212,8 +519,7 @@ def main():
                 sweep_id = item["sweep_id"]
                 exp_index = item["exp_index"]
 
-                data.update_queue(
-                    queue_id,
+                uq(
                     current_index=i,
                     current_sweep_id=sweep_id,
                     current_exp_index=exp_index,
@@ -231,13 +537,27 @@ def main():
                     f"known={config.get('known_classes')} seed={config.get('init_seed')}\n",
                     log_fh=log_fh,
                 )
-                ok, log = run_one_experiment(
-                    config,
-                    PROJECT_ROOT,
-                    progress_file=progress_file,
-                    cancel_check=lambda: queue_cancel_requested(queue_id),
-                    log_fh=log_fh,
-                )
+                t0 = time.perf_counter()
+                if is_cloud:
+                    ok, log = run_one_experiment_remote(
+                        queue_id,
+                        sweep_id,
+                        exp_index,
+                        config,
+                        PROJECT_ROOT,
+                        progress_file=progress_file,
+                        cancel_check=lambda: queue_cancel_requested(queue_id),
+                        log_fh=log_fh,
+                    )
+                else:
+                    ok, log = run_one_experiment(
+                        config,
+                        PROJECT_ROOT,
+                        progress_file=progress_file,
+                        cancel_check=lambda: queue_cancel_requested(queue_id),
+                        log_fh=log_fh,
+                    )
+                wall_s = time.perf_counter() - t0
                 if progress_file.exists():
                     try:
                         progress_file.unlink()
@@ -245,23 +565,42 @@ def main():
                         pass
 
                 log_snippet = (log[-500:] if log else "") if ok else (log[-1000:] if log else "Check queue log for output.")
-                data.append_queue_result(queue_id, sweep_id, exp_index, "completed" if ok else "failed", log_snippet)
+                status_word = "completed" if ok else "failed"
+                _emit(
+                    f"<<< Experiment {i + 1}/{total} {status_word} | wall clock {wall_s:.2f}s\n",
+                    log_fh=log_fh,
+                )
+                data.append_queue_result(
+                    queue_id, sweep_id, exp_index, status_word, log_snippet, wall_seconds=wall_s,
+                )
+                if is_cloud:
+                    cloud_q.append_cloud_queue_finished(
+                        queue_id, sweep_id, exp_index, ok, log_snippet, config,
+                    )
                 if ok:
                     completed_count += 1
                 else:
                     failed_count += 1
 
-                data.update_queue(queue_id, current_index=i + 1, current=None, progress_file=None)
+                uq(
+                    current_index=i + 1,
+                    current=None,
+                    current_sweep_id=None,
+                    current_exp_index=None,
+                    progress_file=None,
+                )
             else:
                 # No break: all experiments finished — queue is done (success or some failed runs).
-                data.update_queue(
-                    queue_id,
+                uq(
                     status="done",
                     current=None,
                     current_index=total,
+                    current_sweep_id=None,
+                    current_exp_index=None,
                     ended_at=datetime.now().isoformat(),
                     progress_file=None,
                     cancel_requested=False,
+                    runner_pid=None,
                 )
                 if progress_file.exists():
                     try:

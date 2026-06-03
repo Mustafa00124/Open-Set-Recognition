@@ -1,6 +1,5 @@
 """
 GPU memory and utilization monitoring via nvidia-ml-py (NVML).
-Maps running queues (runner_pid) to GPU memory using process tree.
 """
 from __future__ import annotations
 
@@ -10,29 +9,8 @@ try:
 except Exception:
     _NVML_AVAILABLE = False
 
-try:
-    import psutil
-    _PSUTIL_AVAILABLE = True
-except Exception:
-    _PSUTIL_AVAILABLE = False
-
-
-def _pid_tree_mb(pid_to_mb: dict[int, int], root_pid: int) -> int:
-    """Sum GPU memory for root_pid and all its descendant PIDs."""
-    if not _PSUTIL_AVAILABLE:
-        return pid_to_mb.get(root_pid, 0)
-    total = pid_to_mb.get(root_pid, 0)
-    try:
-        proc = psutil.Process(root_pid)
-        for child in proc.children(recursive=True):
-            total += pid_to_mb.get(child.pid, 0)
-    except (psutil.NoSuchProcess, psutil.AccessDenied):
-        pass
-    return total
-
-
 def _process_used_mb(p) -> int:
-    """Get used GPU memory in MB from NVML process info. Handles attribute naming and Windows sentinel values."""
+    """Get used GPU memory in MB from NVML process info. Handles attribute naming and sentinel values."""
     u = getattr(p, "usedGpuMemory", None) or getattr(p, "used_gpu_memory", None) or 0
     if u is None:
         return 0
@@ -40,17 +18,56 @@ def _process_used_mb(p) -> int:
         u = int(u)
     except (TypeError, ValueError):
         return 0
-    # NVML returns bytes; on Windows WDDM sometimes returns sentinel (e.g. 0xFFFFFFFF), cap at 24 GiB
-    if 0 < u < 24 * 1024**3:
-        return u // (1024 * 1024)
-    return 0
+    # NVML returns bytes. On some drivers, sentinel values (no per-process accounting) are returned.
+    if u <= 0:
+        return 0
+    if u in (2**32 - 1, 2**64 - 1):
+        return 0
+    if u > 1024**5:
+        # Defensive guard for obviously invalid values.
+        return 0
+    return u // (1024 * 1024)
+    
+def _collect_processes_for_device(handle):
+    """
+    Return (procs, api_seen, api_success):
+      - procs: list of NVML process structs
+      - api_seen: at least one process-list API exists on this machine
+      - api_success: at least one process-list API call succeeded
+    """
+    # Query several NVML APIs because process visibility differs by driver mode/OS.
+    candidates = [
+        "nvmlDeviceGetComputeRunningProcesses_v3",
+        "nvmlDeviceGetComputeRunningProcesses_v2",
+        "nvmlDeviceGetComputeRunningProcesses",
+        "nvmlDeviceGetGraphicsRunningProcesses_v3",
+        "nvmlDeviceGetGraphicsRunningProcesses_v2",
+        "nvmlDeviceGetGraphicsRunningProcesses",
+    ]
+    procs = []
+    api_seen = False
+    api_success = False
+    for name in candidates:
+        fn = getattr(pynvml, name, None)
+        if not callable(fn):
+            continue
+        api_seen = True
+        try:
+            rows = fn(handle) or []
+            api_success = True
+            procs.extend(rows)
+        except Exception:
+            # Some APIs exist but are unsupported in current mode (expected on some setups).
+            pass
+    return procs, api_seen, api_success
 
 
 def get_gpu_memory_by_process():
     """
-    Return (total_mb, free_mb, pid_to_mb, devices_info) or None if NVML unavailable.
+    Return (total_mb, free_mb, pid_to_mb, devices_info, process_meta) or None if NVML unavailable.
     pid_to_mb: dict[pid, used_mb] for each process using GPU memory.
     devices_info: list of dicts with keys total_mb, free_mb, used_mb, gpu_util_pct, mem_util_pct (per device).
+    process_meta: dict with process listing diagnostics.
     """
     if not _NVML_AVAILABLE:
         return None
@@ -64,6 +81,8 @@ def get_gpu_memory_by_process():
         free_mb = 0
         pid_to_mb = {}
         devices_info = []
+        any_api_seen = False
+        any_api_success = False
         for i in range(device_count):
             h = pynvml.nvmlDeviceGetHandleByIndex(i)
             info = pynvml.nvmlDeviceGetMemoryInfo(h)
@@ -87,17 +106,21 @@ def get_gpu_memory_by_process():
                 "gpu_util_pct": gpu_util,
                 "mem_util_pct": mem_util,
             })
-            try:
-                procs = pynvml.nvmlDeviceGetComputeRunningProcesses(h)
-                for p in procs:
-                    pid = getattr(p, "pid", None)
-                    if pid is None:
-                        continue
-                    used = _process_used_mb(p)
-                    pid_to_mb[pid] = pid_to_mb.get(pid, 0) + used
-            except Exception:
-                pass
-        return total_mb, free_mb, pid_to_mb, devices_info
+            procs, api_seen, api_success = _collect_processes_for_device(h)
+            any_api_seen = any_api_seen or api_seen
+            any_api_success = any_api_success or api_success
+            for p in procs:
+                pid = getattr(p, "pid", None)
+                if pid is None:
+                    continue
+                used = _process_used_mb(p)
+                pid_to_mb[pid] = pid_to_mb.get(pid, 0) + used
+        process_meta = {
+            "api_seen": any_api_seen,
+            "api_success": any_api_success,
+            "pid_count": len(pid_to_mb),
+        }
+        return total_mb, free_mb, pid_to_mb, devices_info, process_meta
     finally:
         try:
             pynvml.nvmlShutdown()
@@ -105,16 +128,14 @@ def get_gpu_memory_by_process():
             pass
 
 
-def get_queue_gpu_usage(running_queues: list[dict]) -> dict | None:
+def get_gpu_usage() -> dict | None:
     """
-    running_queues: list of queue dicts with 'id', 'name', 'runner_pid' (optional).
     Returns None if NVML unavailable, else:
     {
         "available": True,
         "total_mb": int,
         "used_mb": int,
         "free_mb": int,
-        "by_queue": [ {"queue_id", "queue_name", "mb": int }, ... ],
         "other_mb": int,
         "devices": [ {"total_mb", "free_mb", "used_mb", "gpu_util_pct", "mem_util_pct" }, ... ],
         "gpu_util_pct": int | None,   # max across devices (for display)
@@ -124,20 +145,15 @@ def get_queue_gpu_usage(running_queues: list[dict]) -> dict | None:
     result = get_gpu_memory_by_process()
     if result is None:
         return {"available": False}
-    total_mb, free_mb, pid_to_mb, devices_info = result
+    total_mb, free_mb, pid_to_mb, devices_info, process_meta = result
     used_mb = total_mb - free_mb
-    by_queue = []
-    for q in running_queues:
-        runner_pid = q.get("runner_pid")
-        name = q.get("name", q.get("id", "?"))
-        qid = q.get("id", "")
-        if runner_pid is None:
-            by_queue.append({"queue_id": qid, "queue_name": name, "mb": 0})
-            continue
-        mb = _pid_tree_mb(pid_to_mb, runner_pid)
-        by_queue.append({"queue_id": qid, "queue_name": name, "mb": mb})
-    queue_total = sum(x["mb"] for x in by_queue)
-    other_mb = max(0, used_mb - queue_total)
+    # We intentionally do not split by queue/process; all used VRAM is one bucket.
+    other_mb = 0
+    attributed_pid_total_mb = sum(pid_to_mb.values())
+    process_attribution_available = process_meta.get("api_seen", False) and process_meta.get("api_success", False)
+    attribution_note = None
+    if used_mb > 0 and (not process_attribution_available or attributed_pid_total_mb == 0):
+        attribution_note = "Per-process GPU attribution is limited on this driver/mode."
     gpu_util_pct = None
     if devices_info:
         utils = [d.get("gpu_util_pct") for d in devices_info if d.get("gpu_util_pct") is not None]
@@ -149,9 +165,11 @@ def get_queue_gpu_usage(running_queues: list[dict]) -> dict | None:
         "total_mb": total_mb,
         "used_mb": used_mb,
         "free_mb": free_mb,
-        "by_queue": by_queue,
         "other_mb": other_mb,
         "devices": devices_info,
         "gpu_util_pct": gpu_util_pct,
         "mem_util_pct": mem_util_pct,
+        "process_attribution_available": process_attribution_available,
+        "attribution_note": attribution_note,
+        "attributed_pid_total_mb": attributed_pid_total_mb,
     }

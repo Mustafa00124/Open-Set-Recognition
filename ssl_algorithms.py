@@ -15,8 +15,12 @@ import torch.nn.functional as F
 import torch.optim as optim
 from torchvision import transforms
 
-from augmentations.negative_augmentations import generate_shuffled_tensors, generate_permutations
-from augmentations.positive_augmentations import get_transform
+try:
+    from Baselines.custom_negatives import generate_shuffled_tensors, generate_permutations
+    from Baselines.goodclosedset import get_transform
+except ImportError:
+    from custom_negatives import generate_shuffled_tensors, generate_permutations
+    from goodclosedset import get_transform
 
 
 SSL_METHODS = ("jigsaw", "masked_prediction", "contrastive")
@@ -169,8 +173,8 @@ def pretrain_ssl(
 
     for epoch in range(cfg.epochs):
         epoch_losses = []
-        for x, _ in train_loader:
-            x = x.to(device)
+        for batch in train_loader:
+            x = batch[0].to(device)
             if x.size(0) < 2:
                 continue
             optimizer.zero_grad()
