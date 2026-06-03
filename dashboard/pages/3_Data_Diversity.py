@@ -1338,7 +1338,7 @@ def _render_pool_distance_rankings(
     for spec, tab in zip(metric_specs, metric_tabs):
         with tab:
             closeness_rule = "lower score means closer" if bool(spec.get("lower_is_closer", True)) else "higher score means closer"
-            st.caption(f"Each row anchors one CIFAR-10 pool and ranks CIFAR-100 test classes; {closeness_rule}.")
+            st.caption(f"Each row anchors one CIFAR-10 known pool and ranks CIFAR-100 unknown classes; {closeness_rule}.")
             _render_pool_metric_table(
                 pair_df,
                 metric_spec=spec,
@@ -1535,7 +1535,7 @@ def _render_pool_intra_diversity(df: pd.DataFrame, *, value_col: str = "value_me
             summary = summary[summary["Model"].astype(str) == model_scope]
         if not summary.empty:
             out = out.merge(summary, on="Pool", how="left")
-    st.markdown("#### Pool-Level Overall Diversity")
+    st.markdown("#### Within-Known Intra-Pool Overall Diversity")
     st.caption("Overall diversity is the mean of the selected pool's per-class diversity scores.")
     if out.empty:
         st.info("No pool diversity rows available.")
@@ -1609,7 +1609,7 @@ def _render_pool_intra_diversity(df: pd.DataFrame, *, value_col: str = "value_me
             st.dataframe(table, use_container_width=True, hide_index=True)
 
 
-def _train_test_distance_frames(pair_df: pd.DataFrame, *, metric_family: str, allow_unknown_head: bool = False):
+def _known_unknown_distance_frames(pair_df: pd.DataFrame, *, metric_family: str, allow_unknown_head: bool = False):
     if pair_df.empty:
         return pd.DataFrame(), pd.DataFrame()
     work = _with_class_index(pair_df)
@@ -1653,12 +1653,12 @@ def _train_test_distance_frames(pair_df: pd.DataFrame, *, metric_family: str, al
             for metric_label, metric_df in class_df.groupby(metric_col):
                 vals = pd.to_numeric(metric_df[value_cols[0][0]], errors="coerce").dropna()
                 if not vals.empty:
-                    class_rows.append({**base, "Metric": metric_label, "Mean distance to CIFAR-100 test": float(vals.mean())})
+                    class_rows.append({**base, "Metric": metric_label, "Mean distance to CIFAR-100 unknown": float(vals.mean())})
         else:
             row = dict(base)
             for col, label in value_cols:
                 vals = pd.to_numeric(class_df[col], errors="coerce").dropna()
-                row[f"Mean {label} to CIFAR-100 test"] = float(vals.mean()) if not vals.empty else None
+                row[f"Mean {label} to CIFAR-100 unknown"] = float(vals.mean()) if not vals.empty else None
             class_rows.append(row)
 
     pool_rows = []
@@ -1687,12 +1687,12 @@ def _train_test_distance_frames(pair_df: pd.DataFrame, *, metric_family: str, al
             for metric_label, metric_df in pool_df.groupby(metric_col):
                 vals = pd.to_numeric(metric_df[value_cols[0][0]], errors="coerce").dropna()
                 if not vals.empty:
-                    pool_rows.append({**base, "Metric": metric_label, "Mean distance to CIFAR-100 test": float(vals.mean())})
+                    pool_rows.append({**base, "Metric": metric_label, "Mean distance to CIFAR-100 unknown": float(vals.mean())})
         else:
             row = dict(base)
             for col, label in value_cols:
                 vals = pd.to_numeric(pool_df[col], errors="coerce").dropna()
-                row[f"Mean {label} to CIFAR-100 test"] = float(vals.mean()) if not vals.empty else None
+                row[f"Mean {label} to CIFAR-100 unknown"] = float(vals.mean()) if not vals.empty else None
             pool_rows.append(row)
 
     class_out = pd.DataFrame(class_rows)
@@ -1701,13 +1701,13 @@ def _train_test_distance_frames(pair_df: pd.DataFrame, *, metric_family: str, al
         class_out = class_out.pivot_table(
             index=["Class", "CIFAR-100 classes compared"],
             columns="Metric",
-            values="Mean distance to CIFAR-100 test",
+            values="Mean distance to CIFAR-100 unknown",
             aggfunc="mean",
         ).reset_index()
         pool_out = pool_out.pivot_table(
             index=["Pool", "Classes", "CIFAR-100 classes compared"],
             columns="Metric",
-            values="Mean distance to CIFAR-100 test",
+            values="Mean distance to CIFAR-100 unknown",
             aggfunc="mean",
         ).reset_index()
     return class_out, pool_out
@@ -3605,12 +3605,22 @@ section_choice = st.radio(
 )
 
 if section_choice == "Results":
-    st.caption("Results tables for intra-class diversity, inter-class diversity, and CIFAR-10 pool distance to CIFAR-100 test classes.")
-    if st.session_state.get("results_analysis_kind_v2") == "Train test diversity":
-        st.session_state["results_analysis_kind_v2"] = "Pool diversity"
+    st.caption("Results tables for within-known diversity and known-unknown diversity.")
+    legacy_kind = st.session_state.get("results_analysis_kind_v2")
+    if legacy_kind in {"Train test diversity", "Pool diversity"}:
+        st.session_state["results_analysis_kind_v2"] = "Known-unknown intra-class/pool diversity"
+    elif legacy_kind == "Inter class diversity":
+        st.session_state["results_analysis_kind_v2"] = "Within-known inter-class diversity"
+    elif legacy_kind == "Intra class diversity":
+        st.session_state["results_analysis_kind_v2"] = "Within-known intra-class/pool diversity"
     result_kind = st.radio(
         "Analysis type",
-        ["Inter class diversity", "Intra class diversity", "Pool diversity"],
+        [
+            "Within-known inter-class diversity",
+            "Within-known intra-class/pool diversity",
+            "Known-unknown inter-class diversity",
+            "Known-unknown intra-class/pool diversity",
+        ],
         horizontal=True,
         key="results_analysis_kind_v2",
     )
@@ -3639,7 +3649,7 @@ if section_choice == "Results":
         key="results_metric_family_v2",
     )
 
-    if result_kind == "Intra class diversity":
+    if result_kind == "Within-known intra-class/pool diversity":
         dataset_key = selected_dataset_key
         st.markdown(f"### {dict(_DIVERSITY_DATASET_OPTIONS).get(dataset_key, dataset_key)}")
         if metric_family == "Image space metrics":
@@ -3660,7 +3670,7 @@ if section_choice == "Results":
                 if dataset_key == "cifar10-100":
                     _render_pool_intra_diversity(df)
                     df = _cifar10_class_only(df)
-                st.markdown("### Class-Level Diversity")
+                st.markdown("### Within-Known Intra-Class Diversity")
                 _render_metric_pivot_table(
                     df,
                     row_col="class_label",
@@ -3687,7 +3697,7 @@ if section_choice == "Results":
                 if dataset_key == "cifar10-100":
                     _render_pool_intra_diversity(df)
                     df = _cifar10_class_only(df)
-                st.markdown("### Class-Level Diversity")
+                st.markdown("### Within-Known Intra-Class Diversity")
                 _render_metric_pivot_table(
                     df,
                     row_col="class_label",
@@ -3739,7 +3749,7 @@ if section_choice == "Results":
                                     df.groupby(["class_label", "metric_label"], as_index=False)["value_mean"].mean()
                                 )
                                 df = _cifar10_class_only(df)
-                            st.markdown("### Class-Level Diversity")
+                            st.markdown("### Within-Known Intra-Class Diversity")
                             _render_metric_pivot_table(
                                 df.groupby(["class_label", "metric_label"], as_index=False)["value_mean"].mean(),
                                 row_col="class_label",
@@ -3747,19 +3757,10 @@ if section_choice == "Results":
                                 value_col="value_mean",
                                 title=f"Average scores for {model_name}.",
                             )
-    elif result_kind == "Inter class diversity":
-        comparison_scope = st.radio(
-            "Comparison scope",
-            ["Train comparison", "Test comparison"],
-            horizontal=True,
-            key="inter_diversity_comparison_scope_v2",
-        )
-        dataset_key = "cifar10" if comparison_scope == "Train comparison" else "cifar100"
+    elif result_kind == "Within-known inter-class diversity":
+        dataset_key = "cifar10"
         st.markdown(f"### {dict(_DIVERSITY_DATASET_OPTIONS).get(dataset_key, dataset_key)}")
-        if comparison_scope == "Train comparison":
-            st.caption("Anchors and matches stay within CIFAR-10 classes.")
-        else:
-            st.caption("Anchors are CIFAR-10 classes and matches are CIFAR-100 classes.")
+        st.caption("Anchors and matches stay within CIFAR-10 known classes.")
         if metric_family == "Image space metrics":
             inter = _cached_inter_class_image_diversity(
                 SIM_FIXED_DATADIR,
@@ -3773,7 +3774,7 @@ if section_choice == "Results":
             if pair_df.empty:
                 st.info("No image-space inter-class pair rows available.")
             else:
-                st.markdown("### Class-Level Diversity")
+                st.markdown("### Within-Known Inter-Class Diversity")
                 _render_inter_class_rankings(
                     pair_df,
                     dataset_key=dataset_key,
@@ -3795,7 +3796,7 @@ if section_choice == "Results":
             if pair_df.empty:
                 st.info("No pretrained embedding inter-class pair rows available.")
             else:
-                st.markdown("### Class-Level Diversity")
+                st.markdown("### Within-Known Inter-Class Diversity")
                 _render_inter_class_rankings(
                     pair_df,
                     dataset_key=dataset_key,
@@ -3845,7 +3846,7 @@ if section_choice == "Results":
                             if dataset_key == "cifar10-100":
                                 avg_df = _with_class_index(avg_df)
                                 avg_df = avg_df[avg_df["class_index_int"].between(0, 9, inclusive="both")].copy()
-                            st.markdown("### Class-Level Diversity")
+                            st.markdown("### Within-Known Inter-Class Diversity")
                             _render_metric_pivot_table(
                                 avg_df.groupby(["class_label", "metric_label"], as_index=False)["value_mean"].mean(),
                                 row_col="class_label",
@@ -3885,7 +3886,7 @@ if section_choice == "Results":
                             )
 
     else:
-        st.caption("Pool diversity ranks how close each CIFAR-10 pool A-M is to CIFAR-100 test classes.")
+        st.caption("Known-unknown diversity ranks how close each CIFAR-10 known pool A-M is to CIFAR-100 unknown classes.")
         dataset_key = "cifar10-to-cifar100"
         variant_options = _selected_pool_variants()
         if metric_family == "Image space metrics":
@@ -3900,6 +3901,14 @@ if section_choice == "Results":
             pair_df = pd.DataFrame(inter.get("pair_rows") or [])
             if pair_df.empty:
                 st.info("No CIFAR-10 to CIFAR-100 image-space distance rows available.")
+            elif result_kind == "Known-unknown inter-class diversity":
+                st.markdown("### Known-Unknown Inter-Class Rankings")
+                _render_inter_class_rankings(
+                    pair_df,
+                    dataset_key=dataset_key,
+                    metric_specs=_IMAGE_INTER_METRIC_SPECS,
+                    key_prefix="image_known_unknown_inter",
+                )
             else:
                 control_cols = st.columns(4)
                 with control_cols[0]:
@@ -3919,7 +3928,7 @@ if section_choice == "Results":
                 for spec, metric_tab in zip(_IMAGE_INTER_METRIC_SPECS, metric_tabs):
                     with metric_tab:
                         closeness_rule = "lower score means closer" if bool(spec.get("lower_is_closer", True)) else "higher score means closer"
-                        st.caption(f"Each row anchors one CIFAR-10 pool and ranks CIFAR-100 test classes; {closeness_rule}.")
+                        st.caption(f"Each row anchors one CIFAR-10 known pool and ranks CIFAR-100 unknown classes; {closeness_rule}.")
                         variant_tabs = st.tabs([_pool_variant_label(v) for v in variant_options])
                         for variant, tab in zip(variant_options, variant_tabs):
                             with tab:
@@ -3946,6 +3955,15 @@ if section_choice == "Results":
             pair_df = pd.DataFrame(inter.get("pair_rows") or [])
             if pair_df.empty:
                 st.info("No CIFAR-10 to CIFAR-100 pretrained embedding distance rows available.")
+            elif result_kind == "Known-unknown inter-class diversity":
+                st.markdown("### Known-Unknown Inter-Class Rankings")
+                _render_inter_class_rankings(
+                    pair_df,
+                    dataset_key=dataset_key,
+                    metric_specs=_available_metric_specs(pair_df, _SEMANTIC_INTER_METRIC_SPECS),
+                    key_prefix="dino_known_unknown_inter",
+                    allow_unknown_head=False,
+                )
             else:
                 control_cols = st.columns(4)
                 with control_cols[0]:
@@ -3966,7 +3984,7 @@ if section_choice == "Results":
                 for spec, metric_tab in zip(metric_specs, metric_tabs):
                     with metric_tab:
                         closeness_rule = "lower score means closer" if bool(spec.get("lower_is_closer", True)) else "higher score means closer"
-                        st.caption(f"Each row anchors one CIFAR-10 pool and ranks CIFAR-100 test classes; {closeness_rule}.")
+                        st.caption(f"Each row anchors one CIFAR-10 known pool and ranks CIFAR-100 unknown classes; {closeness_rule}.")
                         variant_tabs = st.tabs([_pool_variant_label(v) for v in variant_options])
                         for variant, tab in zip(variant_options, variant_tabs):
                             with tab:
@@ -4018,6 +4036,38 @@ if section_choice == "Results":
                         if pair_df.empty:
                             st.info("No custom embedding pair rows available.")
                             continue
+                        if result_kind == "Known-unknown inter-class diversity":
+                            pair_group_cols = [
+                                "class_index",
+                                "class_name",
+                                "class_label",
+                                "other_class_index",
+                                "other_class_name",
+                                "other_class_label",
+                            ]
+                            pair_value_cols = [
+                                col
+                                for col in [
+                                    "euclidean_distance",
+                                    "angular_distance",
+                                    "centroid_projection_score",
+                                    "classifier_weight_projection_score",
+                                    "pairwise_euclidean_distance",
+                                    "pairwise_angular_distance",
+                                    "pairwise_projection_score",
+                                ]
+                                if col in pair_df.columns
+                            ]
+                            rank_df = pair_df.groupby(pair_group_cols, as_index=False)[pair_value_cols].mean()
+                            st.markdown("### Known-Unknown Inter-Class Rankings")
+                            _render_inter_class_rankings(
+                                rank_df,
+                                dataset_key=dataset_key,
+                                metric_specs=_available_metric_specs(rank_df, _SEMANTIC_INTER_METRIC_SPECS),
+                                key_prefix=f"custom_known_unknown_inter_{model_name}",
+                                allow_unknown_head=selected_population_key in {"negative", "combined"},
+                            )
+                            continue
                         control_cols = st.columns(4)
                         with control_cols[0]:
                             n_closest = st.selectbox("Closest N", [3, 5, 10, 20], index=1, key=f"custom_pool_{model_name}_closest_n")
@@ -4037,7 +4087,7 @@ if section_choice == "Results":
                         for spec, metric_tab in zip(metric_specs, metric_tabs):
                             with metric_tab:
                                 closeness_rule = "lower score means closer" if bool(spec.get("lower_is_closer", True)) else "higher score means closer"
-                                st.caption(f"Each row anchors one CIFAR-10 pool and ranks CIFAR-100 test classes; {closeness_rule}.")
+                                st.caption(f"Each row anchors one CIFAR-10 known pool and ranks CIFAR-100 unknown classes; {closeness_rule}.")
                                 variant_tabs = st.tabs([_pool_variant_label(v) for v in variant_options])
                                 for variant, tab in zip(variant_options, variant_tabs):
                                     with tab:

@@ -91,8 +91,28 @@ CUSTOM_DIVERSITY_RESULT_ROOT = PROJECT_ROOT / "diversity_results"
 LARGE_POOL_INSIGHT_CACHE_VERSION = "large_pool_insights_v1"
 LARGE_POOL_INSIGHT_CACHE_ROOT = CUSTOM_DIVERSITY_RESULT_ROOT / "derived_insights_cache" / "large_pool_insights"
 SEMANTIC_INTER_CACHE_VERSION = "classifier_weight_projection_v3"
+SEMANTIC_WITHIN_CACHE_VERSION = "within_pairwise_v1"
 SEMANTIC_PAIRWISE_TARGET_SAMPLES = 250
+SEMANTIC_WITHIN_PAIRWISE_TARGET_SAMPLES = 500
 SEMANTIC_PAIRWISE_RNG_SEED = 0
+INTER_CLASS_DIVERSITY_METRICS = {
+    "Centroid Euclidean": {"score_col": "euclidean_distance", "lower_is_closer": True, "column": "centroid Euclidean"},
+    "Centroid angular": {"score_col": "angular_distance", "lower_is_closer": True, "column": "centroid angular"},
+    "Centroid projection score": {"score_col": "centroid_projection_score", "lower_is_closer": False, "column": "centroid projection"},
+    "Classifier weight projection": {"score_col": "classifier_weight_projection_score", "lower_is_closer": False, "column": "classifier weight projection"},
+}
+INTRA_POOL_DINO_METRICS = {
+    "Pairwise projection": {"score_col": "pairwise_projection_score", "column": "Within-known inter-class pairwise projection"},
+    "Pairwise Euclidean": {"score_col": "pairwise_euclidean_distance", "column": "Within-known inter-class pairwise Euclidean"},
+    "Pairwise angular": {"score_col": "pairwise_angular_distance", "column": "Within-known inter-class pairwise angular"},
+}
+WITHIN_CLASS_DINO_METRICS = {
+    "Pairwise projection": {"metric_key": "semantic_pairwise_projection", "column": "Within-known intra-class/pool pairwise projection"},
+    "Pairwise Euclidean": {"metric_key": "semantic_pairwise_euclidean", "column": "Within-known intra-class/pool pairwise Euclidean"},
+    "Pairwise angular": {"metric_key": "semantic_pairwise_angular", "column": "Within-known intra-class/pool pairwise angular"},
+    "Centroid Euclidean": {"metric_key": "semantic_euclidean_to_centroid", "column": "Within-known intra-class/pool centroid Euclidean"},
+    "Centroid angular": {"metric_key": "semantic_angular_to_centroid", "column": "Within-known intra-class/pool centroid angular"},
+}
 
 CIFAR10_100_POOL_CLASSES = {
     "A": {0, 1, 2, 3, 4, 5, 6, 7, 8, 9},
@@ -2057,6 +2077,21 @@ def _target_pool_values(df, target):
     return {k: float(pd.Series(v, dtype=float).mean()) for k, v in values.items() if v}
 
 
+def _pool_context_metric_values(df, metric_col):
+    values = defaultdict(list)
+    if metric_col not in df.columns:
+        return {}
+    for _, row in df.iterrows():
+        pool = str(row.get("pool_base") or "").strip().upper()
+        if pool not in CIFAR10_100_POOL_CLASSES:
+            continue
+        val = _safe_float(row.get(metric_col))
+        if val is None or pd.isna(val):
+            continue
+        values[(pool, _target_context_key(row))].append(float(val))
+    return {k: float(pd.Series(v, dtype=float).mean()) for k, v in values.items() if v}
+
+
 def _summarize_deltas(deltas):
     vals = [float(x) for x in deltas if x is not None and not pd.isna(x)]
     if not vals:
@@ -2078,12 +2113,21 @@ def _summarize_deltas(deltas):
     }
 
 
-def _effect_strength_label(summary, min_effect=1.0, min_support=0.75):
+def _effect_strength_label(summary, min_effect=1.0, min_support=0.75, min_directional_support=0.60):
     if not summary:
         return "no data"
+    direction = summary["direction"]
+    if summary["support"] < min_directional_support:
+        return f"very weak {direction}"
     if abs(summary["mean"]) < min_effect or summary["support"] < min_support:
-        return "weak / mixed"
-    return f"consistent {summary['direction']}"
+        return f"weak {direction}"
+    return f"consistent {direction}"
+
+
+def _summary_support_label(summary):
+    if not summary:
+        return "-"
+    return f"{max(summary['pos'], summary['neg'])}/{summary['n']}"
 
 
 def _pool_effect_rows_for_target(df, target):
@@ -2098,7 +2142,7 @@ def _pool_effect_rows_for_target(df, target):
         if not summary:
             continue
         rows.append({
-            "Effect": effect_label,
+            "Intervention": effect_label,
             "Class": class_label,
             "Comparison": comparison,
             "Mean delta": summary["mean"],
@@ -2124,7 +2168,7 @@ def _pool_swap_rows_for_target(df, target):
             continue
         rows.append({
             "Swap": swap_label,
-            "Effect": effect_label,
+            "Intervention": effect_label,
             "Comparison": comparison,
             "Mean delta": summary["mean"],
             "Median delta": summary["median"],
@@ -2181,15 +2225,15 @@ def _target_effect_guide_rows(df, targets):
     for target in targets:
         if target == "Overall":
             continue
-        effects = _pool_effect_rows_for_target(df, target)
-        if not effects:
+        interventions = _pool_effect_rows_for_target(df, target)
+        if not interventions:
             continue
-        best = max(effects, key=lambda r: abs(r["Mean delta"]) * float(r["_support_ratio"]))
-        strong = [r for r in effects if r["Signal"] != "weak / mixed"]
-        weak = [r for r in effects if r["Signal"] == "weak / mixed"]
+        best = max(interventions, key=lambda r: abs(r["Mean delta"]) * float(r["_support_ratio"]))
+        strong = [r for r in interventions if str(r["Signal"]).startswith("consistent ")]
+        weak = [r for r in interventions if not str(r["Signal"]).startswith("consistent ")]
         rows.append({
             "Target": _target_label(target, df),
-            "Strongest effect": best["Effect"],
+            "Strongest intervention": best["Intervention"],
             "Class": best["Class"],
             "Mean delta": best["Mean delta"],
             "Support": best["Support"],
@@ -2381,6 +2425,20 @@ def _semantic_inter_cache_keys(dataset_key, source_kind, *, run_dir=None, seed=N
             yield key_without_unknown_flag
 
 
+def _semantic_within_cache_keys(dataset_key="cifar10"):
+    for max_images in (0, 128):
+        yield {
+            "dataset_key": str(dataset_key),
+            "use_train": True,
+            "max_images_per_class": int(max_images),
+            "batch_size": 32,
+            "source_kind": "dino",
+            "pairwise_target_samples": int(SEMANTIC_WITHIN_PAIRWISE_TARGET_SAMPLES),
+            "pairwise_rng_seed": int(SEMANTIC_PAIRWISE_RNG_SEED),
+            "metrics_version": SEMANTIC_WITHIN_CACHE_VERSION,
+        }
+
+
 def _pair_key(a, b):
     aa, bb = int(a), int(b)
     return tuple(sorted((aa, bb)))
@@ -2400,37 +2458,94 @@ def _pair_metric_lookup_from_rows(pair_rows, value_col):
     return {k: float(pd.Series(v, dtype=float).mean()) for k, v in grouped.items() if v}
 
 
+def _class_metric_lookup_from_rows(rows, metric_key):
+    grouped = defaultdict(list)
+    for row in rows or []:
+        cls = _safe_int(row.get("class_index"))
+        if cls is None:
+            continue
+        if str(row.get("metric_key") or "") != str(metric_key):
+            continue
+        val = _safe_float(row.get("value_mean"))
+        if val is None or pd.isna(val):
+            continue
+        grouped[int(cls)].append(float(val))
+    return {k: float(pd.Series(v, dtype=float).mean()) for k, v in grouped.items() if v}
+
+
 @st.cache_data(show_spinner=False)
-def _dino_cifar10_pairwise_projection_lookup():
+def _dino_cifar10_pair_metric_lookup(value_col):
     for key in _semantic_inter_cache_keys("cifar10", "dino"):
         cached = load_class_similarity_cache("semantic_inter", key)
         if cached is not None:
-            return _pair_metric_lookup_from_rows(cached.get("pair_rows") or [], "pairwise_projection_score")
+            return _pair_metric_lookup_from_rows(cached.get("pair_rows") or [], value_col)
     return {}
 
 
 @st.cache_data(show_spinner=False)
-def _basic_custom_centroid_projection_lookups():
+def _dino_cifar10_within_metric_lookup(metric_key):
+    for key in _semantic_within_cache_keys("cifar10"):
+        cached = load_class_similarity_cache("semantic_within", key)
+        if cached is not None:
+            return _class_metric_lookup_from_rows(cached, metric_key)
+    cache_dir = CUSTOM_DIVERSITY_RESULT_ROOT / "class_similarity_cache" / "dino" / "semantic_within"
+    for path in sorted(cache_dir.glob("*.json")) if cache_dir.is_dir() else []:
+        try:
+            rows = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(rows, list):
+            continue
+        matching = [
+            row
+            for row in rows
+            if str(row.get("dataset") or "") == "cifar10"
+            and str(row.get("source_kind") or "") == "dino"
+        ]
+        if matching:
+            return _class_metric_lookup_from_rows(matching, metric_key)
+    return {}
+
+
+@st.cache_data(show_spinner=False)
+def _basic_custom_metric_lookups(model_key, value_col, dataset_key="cifar10"):
     lookups = []
     for run in discover_custom_model_runs(CUSTOM_DIVERSITY_RESULT_ROOT):
         if str(run.get("dataset")) != "cifar10+cifar100":
             continue
         if str(run.get("method")).strip().lower() not in {"none", "basic", "originals"}:
             continue
+        run_model = _canonical_model_name(run.get("model"))
+        if model_key != "__all__" and run_model != _canonical_model_name(model_key):
+            continue
         for seed in run.get("seeds", []) or []:
-            for key in _semantic_inter_cache_keys("cifar10", "custom", run_dir=run.get("run_dir"), seed=int(seed)):
+            for key in _semantic_inter_cache_keys(dataset_key, "custom", run_dir=run.get("run_dir"), seed=int(seed)):
                 cached = load_class_similarity_cache("semantic_inter", key)
                 if cached is None:
                     continue
-                lookup = _pair_metric_lookup_from_rows(cached.get("pair_rows") or [], "centroid_projection_score")
+                lookup = _pair_metric_lookup_from_rows(cached.get("pair_rows") or [], value_col)
                 if lookup:
                     lookups.append(lookup)
                 break
     return lookups
 
 
-def _pool_pairwise_projection(pool):
-    lookup = _dino_cifar10_pairwise_projection_lookup()
+def _basic_custom_model_options():
+    models = []
+    for run in discover_custom_model_runs(CUSTOM_DIVERSITY_RESULT_ROOT):
+        if str(run.get("dataset")) != "cifar10+cifar100":
+            continue
+        if str(run.get("method")).strip().lower() not in {"none", "basic", "originals"}:
+            continue
+        model = _canonical_model_name(run.get("model"))
+        if model and model not in models:
+            models.append(model)
+    return sorted(models, key=_model_display_sort_key)
+
+
+def _pool_pairwise_metric(pool, intra_metric):
+    spec = INTRA_POOL_DINO_METRICS[intra_metric]
+    lookup = _dino_cifar10_pair_metric_lookup(spec["score_col"])
     classes = _pool_class_list(pool)
     vals = []
     for idx, a in enumerate(classes):
@@ -2441,13 +2556,36 @@ def _pool_pairwise_projection(pool):
     return float(pd.Series(vals, dtype=float).mean()) if vals else None
 
 
-def _nearest_basic_centroid_projection(incoming_classes, reference_classes):
+def _pool_within_class_metric(pool, within_metric):
+    spec = WITHIN_CLASS_DINO_METRICS[within_metric]
+    lookup = _dino_cifar10_within_metric_lookup(spec["metric_key"])
+    vals = []
+    for cls in _pool_class_list(pool):
+        val = lookup.get(int(cls))
+        if val is not None:
+            vals.append(float(val))
+    return float(pd.Series(vals, dtype=float).mean()) if vals else None
+
+
+def _pool_within_class_metric_total(pool, within_metric):
+    spec = WITHIN_CLASS_DINO_METRICS[within_metric]
+    lookup = _dino_cifar10_within_metric_lookup(spec["metric_key"])
+    vals = []
+    for cls in _pool_class_list(pool):
+        val = lookup.get(int(cls))
+        if val is not None:
+            vals.append(float(val))
+    return float(pd.Series(vals, dtype=float).sum()) if vals else None
+
+
+def _nearest_basic_inter_metric(incoming_classes, reference_classes, *, model_key, inter_metric):
+    spec = INTER_CLASS_DIVERSITY_METRICS[inter_metric]
     incoming = [int(x) for x in incoming_classes or []]
     refs = [int(x) for x in reference_classes or []]
     if not incoming or not refs:
         return None
     run_vals = []
-    for lookup in _basic_custom_centroid_projection_lookups():
+    for lookup in _basic_custom_metric_lookups(model_key, spec["score_col"]):
         candidates = []
         for inc in incoming:
             for ref in refs:
@@ -2455,17 +2593,120 @@ def _nearest_basic_centroid_projection(incoming_classes, reference_classes):
                 if val is not None:
                     candidates.append(float(val))
         if candidates:
-            run_vals.append(max(candidates))
+            if bool(spec["lower_is_closer"]):
+                run_vals.append(min(candidates))
+            else:
+                run_vals.append(max(candidates))
     return float(pd.Series(run_vals, dtype=float).mean()) if run_vals else None
+
+
+def _average_basic_inter_metric(incoming_classes, reference_classes, *, model_key, inter_metric):
+    spec = INTER_CLASS_DIVERSITY_METRICS[inter_metric]
+    incoming = [int(x) for x in incoming_classes or []]
+    refs = [int(x) for x in reference_classes or []]
+    if not incoming or not refs:
+        return None
+    run_vals = []
+    for lookup in _basic_custom_metric_lookups(model_key, spec["score_col"]):
+        candidates = []
+        for inc in incoming:
+            for ref in refs:
+                val = lookup.get(_pair_key(inc, ref))
+                if val is not None:
+                    candidates.append(float(val))
+        if candidates:
+            run_vals.append(float(pd.Series(candidates, dtype=float).mean()))
+    return float(pd.Series(run_vals, dtype=float).mean()) if run_vals else None
+
+
+def _pool_target_inter_metric(pool, target, *, model_key, inter_metric):
+    target_idx = _safe_int(target)
+    if target_idx is None:
+        return None
+    spec = INTER_CLASS_DIVERSITY_METRICS[inter_metric]
+    pool_classes = _pool_class_list(pool)
+    if not pool_classes:
+        return None
+    run_vals = []
+    for lookup in _basic_custom_metric_lookups(model_key, spec["score_col"], dataset_key="cifar10-to-cifar100"):
+        candidates = []
+        for cls in pool_classes:
+            val = lookup.get(_pair_key(cls, target_idx))
+            if val is not None:
+                candidates.append(float(val))
+        if candidates:
+            run_vals.append(min(candidates) if bool(spec["lower_is_closer"]) else max(candidates))
+    return float(pd.Series(run_vals, dtype=float).mean()) if run_vals else None
+
+
+def _pool_target_pool_average_metric(pool, target, *, model_key, inter_metric):
+    target_idx = _safe_int(target)
+    if target_idx is None:
+        return None
+    spec = INTER_CLASS_DIVERSITY_METRICS[inter_metric]
+    pool_classes = _pool_class_list(pool)
+    if not pool_classes:
+        return None
+    run_vals = []
+    for lookup in _basic_custom_metric_lookups(model_key, spec["score_col"], dataset_key="cifar10-to-cifar100"):
+        candidates = []
+        for cls in pool_classes:
+            val = lookup.get(_pair_key(cls, target_idx))
+            if val is not None:
+                candidates.append(float(val))
+        if candidates:
+            run_vals.append(float(pd.Series(candidates, dtype=float).mean()))
+    return float(pd.Series(run_vals, dtype=float).mean()) if run_vals else None
+
+
+def _pool_unknown_target_average_metric(pool, target, *, model_key, inter_metric):
+    spec = INTER_CLASS_DIVERSITY_METRICS[inter_metric]
+    pool_classes = _pool_class_list(pool)
+    if not pool_classes:
+        return None
+    target_idx = _safe_int(target)
+    run_vals = []
+    for lookup in _basic_custom_metric_lookups(model_key, spec["score_col"], dataset_key="cifar10-to-cifar100"):
+        if target == "Overall":
+            target_ids = sorted({int(b) for _a, b in lookup if int(b) >= 10})
+        elif target_idx is not None:
+            target_ids = [int(target_idx)]
+        else:
+            target_ids = []
+        candidates = []
+        for cls in pool_classes:
+            for tgt in target_ids:
+                val = lookup.get(_pair_key(cls, tgt))
+                if val is not None:
+                    candidates.append(float(val))
+        if candidates:
+            run_vals.append(float(pd.Series(candidates, dtype=float).mean()))
+    return float(pd.Series(run_vals, dtype=float).mean()) if run_vals else None
+
+
+def _known_unknown_similarity_delta(start_pool, end_pool, target, *, model_key, inter_metric):
+    spec = INTER_CLASS_DIVERSITY_METRICS[inter_metric]
+    before = _pool_unknown_target_average_metric(start_pool, target, model_key=model_key, inter_metric=inter_metric)
+    after = _pool_unknown_target_average_metric(end_pool, target, model_key=model_key, inter_metric=inter_metric)
+    if before is None or after is None or pd.isna(before) or pd.isna(after):
+        return None
+    if bool(spec["lower_is_closer"]):
+        return float(before) - float(after)
+    return float(after) - float(before)
 
 
 def _format_optional_float(value):
     return f"{float(value):.2f}" if value is not None and not pd.isna(value) else "-"
 
 
-def _pool_intervention_pair_rows_for_target(df, target, specs):
+def _pool_intervention_pair_rows_for_target(df, target, specs, *, diversity_target, model_key, inter_metric, within_metric):
     values = _target_pool_values(df, target)
     rows = []
+    inter_label = INTER_CLASS_DIVERSITY_METRICS[inter_metric]["column"]
+    within_label = WITHIN_CLASS_DINO_METRICS[within_metric]["column"]
+    known_unknown_col = f"KU sim delta ({inter_label})"
+    added_known_col = f"Added-known avg ({inter_label})"
+    within_delta_col = f"Within total delta ({within_label})"
     for spec in specs:
         start_pool = spec["start_pool"]
         end_pool = spec["end_pool"]
@@ -2477,32 +2718,37 @@ def _pool_intervention_pair_rows_for_target(df, target, specs):
         if not summary:
             continue
         retained = _retained_csa_group_summary(df, [(start_pool, end_pool)])
-        before_pairwise = _pool_pairwise_projection(start_pool)
-        after_pairwise = _pool_pairwise_projection(end_pool)
-        pairwise_delta = (
-            float(after_pairwise) - float(before_pairwise)
-            if before_pairwise is not None and after_pairwise is not None
+        before_within_total = _pool_within_class_metric_total(start_pool, within_metric)
+        after_within_total = _pool_within_class_metric_total(end_pool, within_metric)
+        within_delta = (
+            float(after_within_total) - float(before_within_total)
+            if before_within_total is not None and after_within_total is not None
             else None
         )
         rows.append(
             {
                 "Intervention pair": f"{start_pool} -> {end_pool}",
                 "Comparison": spec["comparison"],
-                "Changed class": ", ".join(_class_short_label(c) for c in spec.get("incoming_classes") or []) or spec.get("changed_label", "-"),
-                "Mean delta": summary["mean"],
-                "Median delta": summary["median"],
-                "Support": f"{max(summary['pos'], summary['neg'])}/{summary['n']}",
-                "Direction": summary["direction"],
-                "Signal": _effect_strength_label(summary),
-                "Retained CSA delta": retained["mean"] if retained else None,
-                "Retained CSA support": f"{max(retained['pos'], retained['neg'])}/{retained['n']}" if retained else "-",
-                "Inter-pool centroid projection": _nearest_basic_centroid_projection(
+                known_unknown_col: _known_unknown_similarity_delta(
+                    start_pool,
+                    end_pool,
+                    diversity_target,
+                    model_key=model_key,
+                    inter_metric=inter_metric,
+                ),
+                added_known_col: _average_basic_inter_metric(
                     spec.get("incoming_classes") or [],
                     spec.get("reference_classes") or [],
+                    model_key=model_key,
+                    inter_metric=inter_metric,
                 ),
-                "Before intra-pool pairwise projection": before_pairwise,
-                "After intra-pool pairwise projection": after_pairwise,
-                "Intra-pool delta": pairwise_delta,
+                within_delta_col: within_delta,
+                "AUROC delta": summary["mean"],
+                "AUROC support": _summary_support_label(summary),
+                "AUROC signal": _effect_strength_label(summary),
+                "Retained CSA delta": retained["mean"] if retained else None,
+                "Retained CSA support": _summary_support_label(retained),
+                "Retained CSA signal": _effect_strength_label(retained),
                 "_support_ratio": summary["support"],
                 "_auroc_signal": abs(float(summary["mean"])) * float(summary["support"]),
                 "_retained_csa_support_ratio": retained["support"] if retained else None,
@@ -2521,14 +2767,16 @@ def _format_intervention_pair_df(rows):
         return pd.DataFrame()
     df_out = pd.DataFrame(rows)
     numeric_cols = [
-        "Mean delta",
-        "Median delta",
+        "AUROC delta",
         "Retained CSA delta",
-        "Inter-pool centroid projection",
-        "Before intra-pool pairwise projection",
-        "After intra-pool pairwise projection",
-        "Intra-pool delta",
     ]
+    numeric_cols.extend(
+        c
+        for c in df_out.columns
+        if c.startswith("KU sim ")
+        or c.startswith("Added-known avg ")
+        or c.startswith("Within total ")
+    )
     for col in numeric_cols:
         if col in df_out.columns:
             df_out[col] = df_out[col].map(_format_optional_float)
@@ -2555,17 +2803,17 @@ def _intervention_pair_correlation_df(rows):
     if not rows:
         return pd.DataFrame()
     raw = pd.DataFrame(rows)
-    metric_cols = {
-        "Inter-pool centroid projection": "Inter-pool centroid",
-        "Before intra-pool pairwise projection": "Before intra-pool",
-        "After intra-pool pairwise projection": "After intra-pool",
-        "Intra-pool delta": "Intra-pool delta",
-    }
+    metric_cols = {}
+    for col in raw.columns:
+        if (
+            col.startswith("KU sim ")
+            or col.startswith("Added-known avg ")
+            or col.startswith("Within total ")
+        ):
+            metric_cols[col] = col
     outcome_cols = {
-        "Mean delta": "AUROC mean delta",
-        "_auroc_signal": "AUROC signal",
+        "AUROC delta": "AUROC delta",
         "Retained CSA delta": "CSA retained delta",
-        "_retained_csa_signal": "CSA retained signal",
     }
     corr_rows = []
     for metric_col, metric_label in metric_cols.items():
@@ -2597,38 +2845,216 @@ def _intervention_pair_correlation_df(rows):
     return out
 
 
-def _render_intervention_pair_tables(df, target, selected_effect=None):
-    st.markdown("**Intervention-pair effects**")
-    st.caption(
-        "Each effect is split into its concrete before/after pool pairs. Intra-pool diversity uses DINO pairwise projection; "
-        "inter-pool diversity uses Basic custom embeddings and the nearest class-centroid projection."
+def _config_diversity_correlation_df(df, target, *, model_key, inter_metric, intra_metric, within_metric):
+    rows = []
+    within_inter_col = INTRA_POOL_DINO_METRICS[intra_metric]["column"]
+    within_intra_col = WITHIN_CLASS_DINO_METRICS[within_metric]["column"]
+    known_unknown_nearest_col = f"Known-unknown inter-class nearest {INTER_CLASS_DIVERSITY_METRICS[inter_metric]['column']}"
+    known_unknown_pool_col = f"Known-unknown pool-average {INTER_CLASS_DIVERSITY_METRICS[inter_metric]['column']}"
+    unknown_targets = [t for t in _available_target_options(df) if t != "Overall"]
+    known_unknown_cache = {}
+
+    def _known_unknown_value(pool, metric_name, metric_fn):
+        cache_key = (str(pool), str(target), str(metric_name), str(model_key), str(inter_metric))
+        if cache_key in known_unknown_cache:
+            return known_unknown_cache[cache_key]
+        if target != "Overall":
+            out = metric_fn(pool, target, model_key=model_key, inter_metric=inter_metric)
+        else:
+            vals = [
+                metric_fn(pool, unknown_target, model_key=model_key, inter_metric=inter_metric)
+                for unknown_target in unknown_targets
+            ]
+            vals = [float(v) for v in vals if v is not None and not pd.isna(v)]
+            out = float(pd.Series(vals, dtype=float).mean()) if vals else None
+        known_unknown_cache[cache_key] = out
+        return out
+
+    for _, row in df.iterrows():
+        pool = str(row.get("pool_base") or "").strip().upper()
+        if pool not in CIFAR10_100_POOL_CLASSES:
+            continue
+        auroc = _target_auroc_value(row, target)
+        csa = _safe_float(row.get("cs_accuracy"))
+        item = {
+            "Pool": pool,
+            "Pool variant": row.get("pool_variant"),
+            "Method": row.get("method_display"),
+            "Model": row.get("model_display"),
+            "Seed": row.get("seed"),
+            within_inter_col: _pool_pairwise_metric(pool, intra_metric),
+            within_intra_col: _pool_within_class_metric(pool, within_metric),
+            known_unknown_nearest_col: _known_unknown_value(pool, "nearest", _pool_target_inter_metric),
+            known_unknown_pool_col: _known_unknown_value(pool, "pool_average", _pool_target_pool_average_metric),
+            "AUROC": None if auroc is None or pd.isna(auroc) else float(auroc) * 100.0,
+            "CSA": csa,
+        }
+        rows.append(item)
+    data = pd.DataFrame(rows)
+    if data.empty:
+        return pd.DataFrame(), data
+
+    metric_cols = [
+        within_inter_col,
+        within_intra_col,
+        known_unknown_nearest_col,
+        known_unknown_pool_col,
+    ]
+    outcome_cols = ["AUROC", "CSA"]
+    corr_rows = []
+    for metric_col in metric_cols:
+        for outcome_col in outcome_cols:
+            if metric_col not in data.columns or outcome_col not in data.columns:
+                continue
+            pair_df = data[[metric_col, outcome_col]].apply(pd.to_numeric, errors="coerce").dropna()
+            if len(pair_df) < 3 or pair_df[metric_col].nunique() < 2 or pair_df[outcome_col].nunique() < 2:
+                continue
+            pearson = pair_df[metric_col].corr(pair_df[outcome_col], method="pearson")
+            spearman = pair_df[metric_col].corr(pair_df[outcome_col], method="spearman")
+            corr_rows.append(
+                {
+                    "Diversity metric": metric_col,
+                    "Outcome": outcome_col,
+                    "Rows": len(pair_df),
+                    "Pearson r": _format_optional_float(pearson),
+                    "Spearman rho": _format_optional_float(spearman),
+                    "Read": _correlation_strength_label(spearman),
+                }
+            )
+    return pd.DataFrame(corr_rows), data
+
+
+def _render_diversity_metric_controls(key_prefix):
+    model_options = ["__all__"] + _basic_custom_model_options()
+    model_labels = {"__all__": "All Basic custom models"}
+    model_labels.update({m: _display_model(m) for m in model_options if m != "__all__"})
+    control_cols = st.columns(4)
+    with control_cols[0]:
+        model_key = st.radio(
+            "Inter-class custom model",
+            options=model_options,
+            key=f"{key_prefix}_inter_model",
+            format_func=lambda x: model_labels.get(x, str(x)),
+            horizontal=True,
+        )
+    with control_cols[1]:
+        inter_metric = st.radio(
+            "Inter-class metric",
+            options=list(INTER_CLASS_DIVERSITY_METRICS.keys()),
+            key=f"{key_prefix}_inter_metric",
+            horizontal=True,
+        )
+    with control_cols[2]:
+        intra_metric = st.radio(
+            "Within-known inter-class DINO metric",
+            options=list(INTRA_POOL_DINO_METRICS.keys()),
+            key=f"{key_prefix}_intra_metric",
+            horizontal=True,
+        )
+    with control_cols[3]:
+        within_metric = st.radio(
+            "Within-known intra-class/pool DINO metric",
+            options=list(WITHIN_CLASS_DINO_METRICS.keys()),
+            key=f"{key_prefix}_within_metric",
+            horizontal=True,
+        )
+    return model_key, inter_metric, intra_metric, within_metric
+
+
+def _render_intervention_pair_metric_controls(df, target, key_prefix):
+    target_options = _available_target_options(df)
+    default_target = target if target in target_options else "Overall"
+    model_options = ["__all__"] + _basic_custom_model_options()
+    model_labels = {"__all__": "All Basic custom models"}
+    model_labels.update({m: _display_model(m) for m in model_options if m != "__all__"})
+    control_cols = st.columns(4)
+    with control_cols[0]:
+        diversity_target = st.selectbox(
+            "Known-unknown target",
+            options=target_options,
+            index=target_options.index(default_target) if default_target in target_options else 0,
+            key=f"{key_prefix}_diversity_target",
+            format_func=lambda t: _target_label(t, df),
+        )
+    with control_cols[1]:
+        model_key = st.radio(
+            "Custom embedding model",
+            options=model_options,
+            key=f"{key_prefix}_inter_model",
+            format_func=lambda x: model_labels.get(x, str(x)),
+            horizontal=True,
+        )
+    with control_cols[2]:
+        inter_metric = st.radio(
+            "Inter-class metric",
+            options=list(INTER_CLASS_DIVERSITY_METRICS.keys()),
+            key=f"{key_prefix}_inter_metric",
+            horizontal=True,
+        )
+    with control_cols[3]:
+        within_metric = st.radio(
+            "Within-class DINO metric",
+            options=list(WITHIN_CLASS_DINO_METRICS.keys()),
+            key=f"{key_prefix}_within_metric",
+            horizontal=True,
+        )
+    return diversity_target, model_key, inter_metric, within_metric
+
+
+def _render_diversity_correlation_table(df, target, key_prefix):
+    model_key, inter_metric, intra_metric, within_metric = _render_diversity_metric_controls(key_prefix)
+    corr_table, data = _config_diversity_correlation_df(
+        df,
+        target,
+        model_key=model_key,
+        inter_metric=inter_metric,
+        intra_metric=intra_metric,
+        within_metric=within_metric,
     )
-    all_rows = []
-    effect_groups = EFFECT_OVERVIEW_GROUPS
-    if selected_effect:
-        effect_groups = [(label, comps) for label, comps in EFFECT_OVERVIEW_GROUPS if label == selected_effect]
-    for effect_label, _comparisons in effect_groups:
+    st.markdown("**Diversity/outcome correlation**")
+    st.caption(
+        "Computed across all visible experiment configs, not only intervention pairs. "
+        "Outcomes are AUROC and CSA levels for each row."
+    )
+    if corr_table.empty:
+        st.info("Not enough complete config rows to compute diversity/outcome correlations.")
+    else:
+        st.dataframe(corr_table, use_container_width=True, hide_index=True)
+    st.markdown("#### Config rows used")
+    if data.empty:
+        st.info("No config rows matched the current filters.")
+    else:
+        st.dataframe(data, use_container_width=True, hide_index=True)
+
+
+def _render_intervention_pair_tables(df, target, key_prefix):
+    diversity_target, model_key, inter_metric, within_metric = _render_intervention_pair_metric_controls(df, target, key_prefix)
+    st.caption(
+        "KU sim delta is normalized so positive means the after pool is more similar to the selected unknown target. "
+        "Added-known avg is the average custom inter-class score from incoming classes to before-pool classes. "
+        "Within total delta is the DINO within-class total after minus before."
+    )
+
+    st.markdown("**Intervention pairs**")
+    for effect_label, _comparisons in EFFECT_OVERVIEW_GROUPS:
         specs = [s for s in _intervention_pair_specs() if s["effect"] == effect_label]
         if not specs:
             continue
-        rows = _pool_intervention_pair_rows_for_target(df, target, specs)
-        all_rows.extend(rows)
+        rows = _pool_intervention_pair_rows_for_target(
+            df,
+            target,
+            specs,
+            diversity_target=diversity_target,
+            model_key=model_key,
+            inter_metric=inter_metric,
+            within_metric=within_metric,
+        )
         st.markdown(f"#### {effect_label}")
         table = _format_intervention_pair_df(rows)
         if table.empty:
             st.info("No matched intervention-pair rows are available for the current filters.")
         else:
             st.dataframe(table, use_container_width=True, hide_index=True)
-    corr_table = _intervention_pair_correlation_df(all_rows)
-    st.markdown("#### Diversity/outcome correlation")
-    st.caption(
-        "Computed across the visible intervention-pair rows for this scope. AUROC signal is |mean delta| weighted by support; "
-        "CSA signal is |retained CSA delta| weighted by retained CSA support."
-    )
-    if corr_table.empty:
-        st.info("Not enough complete intervention-pair diversity values to compute correlations.")
-    else:
-        st.dataframe(corr_table, use_container_width=True, hide_index=True)
 
 
 def _wide_effect_summary_rows(df, targets, include_overall=True):
@@ -2637,7 +3063,7 @@ def _wide_effect_summary_rows(df, targets, include_overall=True):
     for target in target_list:
         out = {"Target": _target_label(target, df)}
         best_score = -1.0
-        best_effect = "-"
+        best_intervention = "-"
         for prefix, comparisons in EFFECT_OVERVIEW_GROUPS:
             summary = _comparison_group_summary(df, target, comparisons)
             if summary is None:
@@ -2652,8 +3078,8 @@ def _wide_effect_summary_rows(df, targets, include_overall=True):
             out[f"{prefix} signal"] = score
             if score > best_score:
                 best_score = score
-                best_effect = prefix
-        out["Strongest effect"] = best_effect
+                best_intervention = prefix
+        out["Strongest intervention"] = best_intervention
         out["Best signal"] = best_score if best_score >= 0 else None
         rows.append(out)
     return rows
@@ -2723,7 +3149,7 @@ def _effect_repetition_rows(df, targets, include_overall=True):
         csa_increase = f"{retained_csa['pos']}/{retained_csa['n']}" if retained_csa else "-"
         increased = sum(1 for d in deltas if d > 0)
         rows.append({
-            "Effect": label,
+            "Intervention": label,
             "AUROC Δ": f"{float(pd.Series(deltas, dtype=float).mean()):.2f} ± {float(pd.Series(deltas, dtype=float).std(ddof=0)):.2f}",
             "Increase AUROC": f"{increased}/{len(deltas)}",
             "AUROC signal": float(pd.Series(signals, dtype=float).mean()),
@@ -2742,7 +3168,7 @@ def _format_wide_summary_df(rows):
         return pd.DataFrame()
     df_out = pd.DataFrame(rows)
     for col in df_out.columns:
-        if col.startswith("_") or col in {"Target", "Effect", "AUROC Δ", "Increase AUROC", "Increase CSA"} or col.endswith("support") or col in {"Strongest effect", "Best pool", "Worst pool"}:
+        if col.startswith("_") or col in {"Target", "Intervention", "AUROC Δ", "Increase AUROC", "Increase CSA"} or col.endswith("support") or col in {"Strongest intervention", "Best pool", "Worst pool"}:
             continue
         df_out[col] = df_out[col].map(lambda x: f"{float(x):.2f}" if x is not None and not pd.isna(x) else "-")
     return df_out.drop(columns=[c for c in df_out.columns if c.startswith("_")], errors="ignore")
@@ -2943,9 +3369,30 @@ def _render_cache_status(from_cache):
     st.caption("Loaded from persistent derived cache." if from_cache else "Computed once and saved to persistent derived cache.")
 
 
-def _intervention_pair_payload(df, target, selected_effect):
-    specs = [s for s in _intervention_pair_specs() if s["effect"] == selected_effect]
-    rows = _pool_intervention_pair_rows_for_target(df, target, specs)
+def _intervention_pair_payload(
+    df,
+    target,
+    selected_effect=None,
+    *,
+    diversity_target="Overall",
+    model_key="__all__",
+    inter_metric="Centroid projection score",
+    within_metric="Pairwise projection",
+):
+    specs = [
+        s
+        for s in _intervention_pair_specs()
+        if selected_effect is None or s["effect"] == selected_effect
+    ]
+    rows = _pool_intervention_pair_rows_for_target(
+        df,
+        target,
+        specs,
+        diversity_target=diversity_target,
+        model_key=model_key,
+        inter_metric=inter_metric,
+        within_metric=within_metric,
+    )
     table_df = _format_intervention_pair_df(rows)
     corr_df = _intervention_pair_correlation_df(rows)
     return {
@@ -2955,10 +3402,10 @@ def _intervention_pair_payload(df, target, selected_effect):
 
 
 def _render_cached_intervention_pair_payload(payload, selected_effect):
-    st.markdown("**Intervention-pair effects**")
+    st.markdown("**Intervention pairs**")
     st.caption(
-        "Each effect is split into its concrete before/after pool pairs. Intra-pool diversity uses DINO pairwise projection; "
-        "inter-pool diversity uses Basic custom embeddings and the nearest class-centroid projection."
+        "Each intervention is split into concrete before/after pool pairs. The table keeps outcome deltas/support/signals "
+        "plus known-unknown similarity delta, added-vs-known diversity, and within-known intra-class total delta."
     )
     st.markdown(f"#### {selected_effect}")
     table_rows = payload.get("table_rows") or []
@@ -2968,8 +3415,7 @@ def _render_cached_intervention_pair_payload(payload, selected_effect):
         st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
     st.markdown("#### Diversity/outcome correlation")
     st.caption(
-        "Computed across the visible intervention-pair rows for this scope. AUROC signal is |mean delta| weighted by support; "
-        "CSA signal is |retained CSA delta| weighted by retained CSA support."
+        "Computed across the visible intervention-pair rows for this scope using AUROC delta and retained CSA delta."
     )
     corr_rows = payload.get("correlation_rows") or []
     if not corr_rows:
@@ -3002,22 +3448,23 @@ def _render_pool_insights(df, workspace_key="main_experiments"):
         overall_table = st.radio(
             "Overall table",
             options=[
-                "Effect repetition",
-                "Effect-specific target table",
+                "Intervention repetition",
+                "Intervention-specific target table",
                 "Target pool-family overview",
-                "Intervention-pair effects",
+                "Intervention pairs",
+                "Diversity correlation",
             ],
             horizontal=True,
             key="large_pool_insights_overall_table",
         )
 
-        if overall_table == "Effect repetition":
-            st.markdown("**Effect repetition across targets**")
+        if overall_table == "Intervention repetition":
+            st.markdown("**Intervention repetition across targets**")
             payload, from_cache = _get_or_compute_large_pool_cache(
                 workspace_key,
                 filter_signature,
                 source_fingerprint,
-                table_type="overall_effect_repetition",
+                table_type="overall_intervention_repetition",
                 compute_fn=lambda: {
                     "table_rows": _json_safe_records(
                         _format_wide_summary_df(_effect_repetition_rows(df, target_options, include_overall=True)).to_dict("records")
@@ -3027,13 +3474,13 @@ def _render_pool_insights(df, workspace_key="main_experiments"):
             _render_cache_status(from_cache)
             repetition_df = pd.DataFrame(payload.get("table_rows") or [])
             if repetition_df.empty:
-                st.info("No aggregate effect repetition data is available for the current filters.")
+                st.info("No aggregate intervention repetition data is available for the current filters.")
             else:
                 st.caption("Counts are across the overall target plus individual CIFAR-100 targets. Mean/min/max delta are computed from each target's matched-context mean delta.")
                 st.dataframe(repetition_df, use_container_width=True, hide_index=True)
-        elif overall_table == "Effect-specific target table":
+        elif overall_table == "Intervention-specific target table":
             selected_effect = st.radio(
-                "Effect",
+                "Intervention",
                 options=[label for label, _comparisons in EFFECT_OVERVIEW_GROUPS],
                 horizontal=True,
                 key="large_pool_insights_overall_effect",
@@ -3045,7 +3492,7 @@ def _render_pool_insights(df, workspace_key="main_experiments"):
                 workspace_key,
                 filter_signature,
                 source_fingerprint,
-                table_type="overall_effect_target_table",
+                table_type="overall_intervention_target_table",
                 effect=selected_effect,
                 compute_fn=lambda: {
                     "table_rows": _json_safe_records(
@@ -3064,7 +3511,7 @@ def _render_pool_insights(df, workspace_key="main_experiments"):
             _render_cache_status(from_cache)
             effect_df = pd.DataFrame(payload.get("table_rows") or [])
             if effect_df.empty:
-                st.info("No target-level data is available for this effect under the current filters.")
+                st.info("No target-level data is available for this intervention under the current filters.")
             else:
                 st.dataframe(effect_df, use_container_width=True, hide_index=True)
         elif overall_table == "Target pool-family overview":
@@ -3086,24 +3533,10 @@ def _render_pool_insights(df, workspace_key="main_experiments"):
                 st.info("No pool-family data is available for the current filters.")
             else:
                 st.dataframe(family_df, use_container_width=True, hide_index=True)
+        elif overall_table == "Intervention pairs":
+            _render_intervention_pair_tables(df, "Overall", key_prefix="large_pool_insights_overall_intervention")
         else:
-            selected_effect = st.radio(
-                "Effect",
-                options=[label for label, _comparisons in EFFECT_OVERVIEW_GROUPS],
-                horizontal=True,
-                key="large_pool_insights_overall_intervention_effect",
-            )
-            payload, from_cache = _get_or_compute_large_pool_cache(
-                workspace_key,
-                filter_signature,
-                source_fingerprint,
-                table_type="overall_intervention_pair_effects",
-                target="Overall",
-                effect=selected_effect,
-                compute_fn=lambda: _intervention_pair_payload(df, "Overall", selected_effect),
-            )
-            _render_cache_status(from_cache)
-            _render_cached_intervention_pair_payload(payload, selected_effect)
+            _render_diversity_correlation_table(df, "Overall", key_prefix="large_pool_insights_overall_diversity")
         return
 
     st.markdown("**Selected-target drilldown**")
@@ -3116,7 +3549,7 @@ def _render_pool_insights(df, workspace_key="main_experiments"):
 
     target_table = st.radio(
         "Selected-target table",
-        options=["Pool ranking", "Pool-family comparison", "Intervention-pair effects"],
+        options=["Pool ranking", "Pool-family comparison", "Intervention pairs"],
         horizontal=True,
         key="large_pool_insights_target_table",
     )
@@ -3156,23 +3589,7 @@ def _render_pool_insights(df, workspace_key="main_experiments"):
         family_rows = payload.get("table_rows") or []
         st.dataframe(_format_delta_df(family_rows), use_container_width=True, hide_index=True)
     else:
-        selected_effect = st.radio(
-            "Effect",
-            options=[label for label, _comparisons in EFFECT_OVERVIEW_GROUPS],
-            horizontal=True,
-            key="large_pool_insights_target_intervention_effect",
-        )
-        payload, from_cache = _get_or_compute_large_pool_cache(
-            workspace_key,
-            filter_signature,
-            source_fingerprint,
-            table_type="selected_target_intervention_pair_effects",
-            target=selected_target,
-            effect=selected_effect,
-            compute_fn=lambda: _intervention_pair_payload(df, selected_target, selected_effect),
-        )
-        _render_cache_status(from_cache)
-        _render_cached_intervention_pair_payload(payload, selected_effect)
+        _render_intervention_pair_tables(df, selected_target, key_prefix="large_pool_insights_target_intervention")
 
 
 def _render_insights(df, workspace_key="main_experiments"):
