@@ -2702,11 +2702,9 @@ def _format_optional_float(value):
 def _pool_intervention_pair_rows_for_target(df, target, specs, *, diversity_target, model_key, inter_metric, within_metric):
     values = _target_pool_values(df, target)
     rows = []
-    inter_label = INTER_CLASS_DIVERSITY_METRICS[inter_metric]["column"]
-    within_label = WITHIN_CLASS_DINO_METRICS[within_metric]["column"]
-    known_unknown_col = f"KU sim delta ({inter_label})"
-    added_known_col = f"Added-known avg ({inter_label})"
-    within_delta_col = f"Within total delta ({within_label})"
+    known_unknown_col = "Known-unknown diversity delta"
+    added_known_col = "Added-vs-known average"
+    within_delta_col = "Within-known intra-class total delta"
     for spec in specs:
         start_pool = spec["start_pool"]
         end_pool = spec["end_pool"]
@@ -2773,9 +2771,12 @@ def _format_intervention_pair_df(rows):
     numeric_cols.extend(
         c
         for c in df_out.columns
-        if c.startswith("KU sim ")
-        or c.startswith("Added-known avg ")
-        or c.startswith("Within total ")
+        if c
+        in {
+            "Known-unknown diversity delta",
+            "Added-vs-known average",
+            "Within-known intra-class total delta",
+        }
     )
     for col in numeric_cols:
         if col in df_out.columns:
@@ -2806,9 +2807,12 @@ def _intervention_pair_correlation_df(rows):
     metric_cols = {}
     for col in raw.columns:
         if (
-            col.startswith("KU sim ")
-            or col.startswith("Added-known avg ")
-            or col.startswith("Within total ")
+            col
+            in {
+                "Known-unknown diversity delta",
+                "Added-vs-known average",
+                "Within-known intra-class total delta",
+            }
         ):
             metric_cols[col] = col
     outcome_cols = {
@@ -3030,9 +3034,9 @@ def _render_diversity_correlation_table(df, target, key_prefix):
 def _render_intervention_pair_tables(df, target, key_prefix):
     diversity_target, model_key, inter_metric, within_metric = _render_intervention_pair_metric_controls(df, target, key_prefix)
     st.caption(
-        "KU sim delta is normalized so positive means the after pool is more similar to the selected unknown target. "
-        "Added-known avg is the average custom inter-class score from incoming classes to before-pool classes. "
-        "Within total delta is the DINO within-class total after minus before."
+        "Known-unknown diversity delta is normalized so positive means the after pool is more similar to the selected unknown target. "
+        "Added-vs-known average is the average custom inter-class score from incoming classes to before-pool classes. "
+        "Within-known intra-class total delta is the DINO within-class total after minus before."
     )
 
     st.markdown("**Intervention pairs**")
