@@ -76,7 +76,7 @@ except ImportError:
     WORKSPACE_CONFIGS = {
         "main_experiments": {
             "label": "Main Experiments",
-            "result_dir": "results/main_experiments/small",
+            "result_dir": "results/main_experiments/large",
             "result_scan_dir": "results/main_experiments",
             "available_methods": ["Basic", "Positive", "Negative", "Combined"],
             "default_methods": ["Basic", "Positive", "Negative"],
@@ -90,7 +90,7 @@ except ImportError:
         },
         "hp_ablation": {
             "label": "HP Ablation",
-            "result_dir": "results/hp_ablation/small",
+            "result_dir": "results/hp_ablation/large",
             "result_scan_dir": "results/hp_ablation",
             "available_methods": ["Basic", "Positive", "Negative", "Combined"],
             "default_methods": ["Basic", "Positive", "Negative"],
@@ -103,7 +103,7 @@ except ImportError:
         },
         "negative_ablation": {
             "label": "Neg Ablation",
-            "result_dir": "results/negative_ablation/small",
+            "result_dir": "results/negative_ablation/large",
             "result_scan_dir": "results/negative_ablation",
             "available_methods": [
                 "n_cutout",
@@ -769,11 +769,11 @@ def reset_queue_to_idle(queue_id):
 
 
 # Options
-DATASET_SCALE_OPTIONS = ("small", "large")
-SMALL_DATASETS = ["mnist", "fashion-mnist", "svhn", "cifar10"]
-LARGE_DATASETS = ["cifar10-100", "tiny-imagenet"]
-HP_LARGE_DATASETS = ["cifar10-100", "cifar10+cifar100", "tiny-imagenet"]
-AVAILABLE_DATASETS = SMALL_DATASETS + LARGE_DATASETS
+DATASET_SCALE_OPTIONS = ("large",)
+SMALL_DATASETS = []
+LARGE_DATASETS = ["cifar10-100", "mnist-emnist"]
+HP_LARGE_DATASETS = ["cifar10-100", "mnist-emnist"]
+AVAILABLE_DATASETS = list(LARGE_DATASETS)
 MAIN_DEFAULT_EPOCHS = [100]
 MAIN_DEFAULT_LR = [0.05]
 MAIN_DEFAULT_OPTIMIZER = ["sgd"]
@@ -806,13 +806,18 @@ LARGE_POOL_DEFS = {
         "x": {"label": "X", "token": "x", "summary": "CIFAR-10 all classes + 10 fixed CIFAR-100 classes"},
         "y": {"label": "Y", "token": "y", "summary": "CIFAR-10 all classes + 50 fixed CIFAR-100 classes"},
     },
-    "tiny-imagenet": {
-        "a": {"label": "A", "token": "a", "summary": "random 20 classes"},
-        "b": {"label": "B", "token": "b", "summary": "random 20 classes"},
-        "c": {"label": "C", "token": "c", "summary": "random 20 classes"},
-        "d": {"label": "D", "token": "d", "summary": "random 20 classes"},
-        "e": {"label": "E", "token": "e", "summary": "random 20 classes"},
-        "f": {"label": "F", "token": "f", "summary": "random 20 classes"},
+    "mnist-emnist": {
+        "a": {"label": "A", "token": "pool_a", "summary": "full digit pool: 0, 1, 2, 3, 4, 5, 6, 7, 8, 9"},
+        "b": {"label": "B", "token": "pool_b", "summary": "loop/curved digits: 0, 3, 6, 8, 9"},
+        "c": {"label": "C", "token": "pool_c", "summary": "open/angular digits: 1, 2, 4, 5, 7"},
+        "d": {"label": "D", "token": "pool_d", "summary": "pair: 3, 8"},
+        "e": {"label": "E", "token": "pool_e", "summary": "add 9 to pair 3, 8"},
+        "f": {"label": "F", "token": "pool_f", "summary": "pair: 1, 7"},
+        "g": {"label": "G", "token": "pool_g", "summary": "add 4 to pair 1, 7"},
+        "h": {"label": "H", "token": "pool_h", "summary": "pair: 0, 6"},
+        "i": {"label": "I", "token": "pool_i", "summary": "swap 6 for 9 in pair 0, 6"},
+        "j": {"label": "J", "token": "pool_j", "summary": "trio: 1, 4, 7"},
+        "k": {"label": "K", "token": "pool_k", "summary": "swap 7 for 2 in trio 1, 4, 7"},
     },
 }
 
@@ -822,6 +827,8 @@ def _large_preset_id(dataset, pool_key, variant):
         prefix = "c10"
     elif dataset == "cifar10+cifar100":
         prefix = "c10c100"
+    elif dataset == "mnist-emnist":
+        prefix = "mnistemnist"
     else:
         prefix = "tiny"
     return f"{prefix}_{pool_key}_{variant}"
@@ -833,6 +840,8 @@ def _large_known_spec(dataset, pool_key, variant):
         return f"preset:c10p100_{pool_def['token']}_v{variant}"
     if dataset == "cifar10+cifar100":
         return f"preset:hp_c10c100_pool_{pool_def['token']}"
+    if dataset == "mnist-emnist":
+        return f"preset:mnistemnist_{pool_def['token']}_v{variant}"
     return f"preset:tiny_random_{pool_def['token']}_v{variant}"
 
 
@@ -853,6 +862,7 @@ LARGE_EXPERIMENT_PRESETS = {
 # Fixed-width labels for balanced pill buttons (dataset key -> display label)
 DATASET_DISPLAY_NAMES = {
     "mnist": "MNIST",
+    "mnist-emnist": "MNIST+Letters",
     "fashion-mnist": "FMNIST",
     "cifar10": "CIF10",
     "cifar10-100": "C10+100",
@@ -1103,7 +1113,7 @@ def _refresh_grouped_known_layouts_runtime():
 
 
 def _num_classes_for_dataset(ds_name):
-    if ds_name in ("mnist", "fashion-mnist", "cifar10", "cifar10-100", "svhn"):
+    if ds_name in ("mnist", "mnist-emnist", "fashion-mnist", "cifar10", "cifar10-100", "svhn"):
         return 10
     if ds_name == "cifar100":
         return 100
@@ -1415,7 +1425,7 @@ def _queue_uses_pool_terms(c):
     if not c or not isinstance(c, dict):
         return False
     ds = str(c.get("dataset", "")).strip().lower()
-    if ds in {"cifar10-100", "cifar10+cifar100", "tiny-imagenet"}:
+    if ds in {"cifar10-100", "mnist-emnist", "cifar10+cifar100", "tiny-imagenet"}:
         return True
     return any(
         (
@@ -1978,55 +1988,26 @@ with st.sidebar:
     selected_seed_text = ", ".join(str(s) for s in seed_list) if seed_list else "none"
     st.caption(f"Selected: {selected_seed_text}")
 
-    st.write("**Dataset scale**")
-    if _HAS_ST_PILLS:
-        st.pills(
-            "Dataset scale",
-            options=list(DATASET_SCALE_OPTIONS),
-            selection_mode="single",
-            key="config_dataset_scale",
-            format_func=lambda x: "Small" if x == "small" else "Large",
-        )
-    else:
-        scale_cols = st.columns(2)
-        cur_scale = st.session_state.get("config_dataset_scale", "small")
-        if scale_cols[0].button("Small", key="pill_scale_small", type="primary" if cur_scale == "small" else "secondary"):
-            st.session_state["config_dataset_scale"] = "small"
-            st.rerun()
-        if scale_cols[1].button("Large", key="pill_scale_large", type="primary" if cur_scale == "large" else "secondary"):
-            st.session_state["config_dataset_scale"] = "large"
-            st.rerun()
-    selected_scale = st.session_state.get("config_dataset_scale", "small")
-    st.caption("Small: MNIST, FMNIST, SVHN, CIFAR10 | Large: CIFAR10+100, TinyImageNet")
+    st.session_state["config_dataset_scale"] = "large"
+    selected_scale = "large"
+    st.caption("Datasets: CIFAR-10 -> CIFAR-100 and MNIST -> EMNIST letters.")
     visible_datasets = (
         SMALL_DATASETS
         if selected_scale == "small"
         else (HP_LARGE_DATASETS if selected_workspace == "hp_ablation" else LARGE_DATASETS)
     )
-    default_datasets = ["mnist"] if selected_scale == "small" else ["cifar10-100"]
+    default_datasets = ["cifar10-100"]
     if not any(ds in visible_datasets for ds in st.session_state.get("config_selected_datasets", [])):
         st.session_state["config_selected_datasets"] = list(default_datasets)
-    # Main / HP / ablation workspaces: small vs large under the same family as main_experiments.
+    # Main / HP / ablation workspaces all write to the large hybrid result trees.
     if selected_workspace == "main_experiments":
-        if selected_scale == "large":
-            config_result_dir = "results/main_experiments/large"
-        elif selected_scale == "small":
-            config_result_dir = "results/main_experiments/small"
+        config_result_dir = "results/main_experiments/large"
     elif selected_workspace == "hp_ablation":
-        if selected_scale == "large":
-            config_result_dir = "results/hp_ablation/large"
-        else:
-            config_result_dir = "results/hp_ablation/small"
+        config_result_dir = "results/hp_ablation/large"
     elif selected_workspace == "negative_ablation":
-        if selected_scale == "large":
-            config_result_dir = "results/negative_ablation/large"
-        else:
-            config_result_dir = "results/negative_ablation/small"
+        config_result_dir = "results/negative_ablation/large"
     elif selected_workspace == "positive_ablation":
-        if selected_scale == "large":
-            config_result_dir = "results/positive_ablation/large"
-        else:
-            config_result_dir = "results/positive_ablation/small"
+        config_result_dir = "results/positive_ablation/large"
 
     # Dataset: st.pills when available (same look as Results & Analytics); else primary/secondary buttons
     if _HAS_ST_PILLS:
@@ -2056,7 +2037,7 @@ with st.sidebar:
     _ds_sel = st.session_state["config_selected_datasets"]
     st.caption(f"Selected: {', '.join(DATASET_DISPLAY_NAMES.get(d, d).strip() for d in _ds_sel) or 'none'}")
 
-    # Known classes: grouped presets for small datasets, explicit preset pools for large datasets.
+    # Known classes: explicit curated pools for the two hybrid datasets.
     kc_list = st.session_state["config_known_classes_list"]
     selected_datasets_for_known = list(st.session_state.get("config_selected_datasets", [])) or ["mnist"]
     if selected_scale == "large":
@@ -2066,8 +2047,7 @@ with st.sidebar:
         if _HAS_ST_PILLS:
             for dataset_key, state_key, default_pools in (
                 ("cifar10-100", "config_large_pools_c10", ["a"]),
-                ("cifar10+cifar100", "config_large_pools_c10c100", ["x"]),
-                ("tiny-imagenet", "config_large_pools_tiny", ["a"]),
+                ("mnist-emnist", "config_large_pools_mnist", ["a"]),
             ):
                 if dataset_key not in selected_datasets_for_known:
                     st.session_state[state_key] = []
@@ -2085,8 +2065,7 @@ with st.sidebar:
         else:
             for dataset_key, state_key, default_pools in (
                 ("cifar10-100", "config_large_pools_c10", ["a"]),
-                ("cifar10+cifar100", "config_large_pools_c10c100", ["x"]),
-                ("tiny-imagenet", "config_large_pools_tiny", ["a"]),
+                ("mnist-emnist", "config_large_pools_mnist", ["a"]),
             ):
                 if dataset_key not in selected_datasets_for_known:
                     st.session_state[state_key] = []
@@ -2151,8 +2130,7 @@ with st.sidebar:
             st.session_state["config_large_variants"] = [v for v in LARGE_VARIANT_OPTIONS if v in current_variants]
         for dataset_key, state_key in (
             ("cifar10-100", "config_large_pools_c10"),
-            ("cifar10+cifar100", "config_large_pools_c10c100"),
-            ("tiny-imagenet", "config_large_pools_tiny"),
+            ("mnist-emnist", "config_large_pools_mnist"),
         ):
             if dataset_key not in selected_datasets_for_known:
                 continue
@@ -2179,6 +2157,7 @@ with st.sidebar:
         st.session_state["config_large_pools_c10"] = []
         st.session_state["config_large_pools_c10c100"] = []
         st.session_state["config_large_pools_tiny"] = []
+        st.session_state["config_large_pools_mnist"] = []
         st.session_state["config_large_variants"] = ["1"]
         # Keep small-dataset known preset defaults sane when moving from large -> small.
         if not any("/" in str(x) and "_known" in str(x) for x in kc_list):
@@ -3877,7 +3856,7 @@ def _dashboard_model_for_viz(model_display_name, channels, size, out_dim=10):
 def _channels_size_for_dataset(dataset):
     if dataset in ("svhn", "cifar10", "cifar10-100", "cifar100"):
         return 3, 32
-    if dataset in ("mnist", "fashion-mnist"):
+    if dataset in ("mnist", "mnist-emnist", "fashion-mnist"):
         return 3, 28
     if dataset == "tiny-imagenet":
         return 3, 32
@@ -3987,7 +3966,7 @@ elif viz_mode == "Augmentation preview":
     num_classes_total = (
         200
         if ds_viz == "tiny-imagenet"
-        else (100 if ds_viz == "cifar100" else (110 if ds_viz == "cifar10-100" else 10))
+        else (100 if ds_viz == "cifar100" else (110 if ds_viz == "cifar10-100" else (36 if ds_viz == "mnist-emnist" else 10)))
     )
     preset_options = list(grouped_known_tokens_for_dataset(ds_viz)) if grouped_known_tokens_for_dataset is not None else []
     preset_options = preset_options or [f"{min(5, num_classes_total)}_known/variant1"]
@@ -4131,6 +4110,7 @@ elif viz_mode == "Augmentation preview":
         "cifar10-100": ((0.4914, 0.4822, 0.4465), (0.2023, 0.1994, 0.2010)),
         "cifar100": ((0.5071, 0.4865, 0.4409), (0.2673, 0.2564, 0.2762)),
         "mnist": ((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
+        "mnist-emnist": ((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
         "fashion-mnist": ((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
         "svhn": ((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
     }
@@ -4200,6 +4180,7 @@ def _aug_norm_info():
         "cifar10-100": ((0.4914, 0.4822, 0.4465), (0.2023, 0.1994, 0.2010)),
         "cifar100": ((0.5071, 0.4865, 0.4409), (0.2673, 0.2564, 0.2762)),
         "mnist": ((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
+        "mnist-emnist": ((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
         "fashion-mnist": ((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
         "svhn": ((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
         "tiny-imagenet": ((0.4802, 0.4481, 0.3975), (0.2302, 0.2265, 0.2262)),
@@ -4260,9 +4241,13 @@ def _viz_parse_known_classes_csv(s: str):
 
 
 def _viz_openmix_bank_dataset_stem(dataset: str) -> str:
-    """Hybrid ``cifar10-100`` training uses the CIFAR-10 full-train OpenMix bank."""
+    """Hybrid training uses the known-side full-train OpenMix bank."""
     d = str(dataset).lower()
-    return "cifar10" if d == "cifar10-100" else str(dataset)
+    if d == "cifar10-100":
+        return "cifar10"
+    if d == "mnist-emnist":
+        return "mnist"
+    return str(dataset)
 
 
 def _viz_resolve_openmix_bank_path(dataset: str, gc: int, nv: int, datadir: Path, override: str) -> Path:
@@ -4471,7 +4456,7 @@ if viz_mode == "Augmentation preview":
         ds_aug = st.selectbox("Dataset", options=ALL_VIZ_DATASETS, key="viz_aug_ds")
         datadir_path = PROJECT_ROOT / "data"
         datadir = str(datadir_path)
-        image_size = 28 if ds_aug in ("mnist", "fashion-mnist") else 32
+        image_size = 28 if ds_aug in ("mnist", "mnist-emnist", "fashion-mnist") else 32
     
         _kc_csv = st.text_input(
             "Known classes for preview (comma-separated)",

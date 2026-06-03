@@ -43,7 +43,7 @@ from dashboard.similarity_ui import discover_custom_model_runs, load_class_simil
 st.set_page_config(page_title="Results (Large) - OSR Dashboard", layout="wide", initial_sidebar_state="expanded")
 st.title("Results (Large)")
 st.caption(
-    "Large-dataset analytics for CIFAR10+100 and TinyImageNet. "
+    "Large-dataset analytics for CIFAR10+100 and MNIST+EMNIST letters. "
     "This page mirrors the small-results workflow, but replaces known-class factors with pool and pool variant."
 )
 
@@ -3994,6 +3994,10 @@ if not roots:
     st.stop()
 if data_df.empty:
     st.info("No large results found yet.")
+    st.stop()
+data_df = data_df[data_df["dataset"].astype(str).isin(LARGE_DATASETS_FIXED)].copy()
+if data_df.empty:
+    st.info("No supported large results found yet.")
     st.stop()
 
 filtered = _render_sidebar_filters(data_df)

@@ -4,7 +4,7 @@ import torch
 import torch.utils.data as data
 from torch.utils.data import ConcatDataset, DataLoader, Dataset, WeightedRandomSampler
 from torchvision import datasets, transforms
-from torchvision.datasets import MNIST, CIFAR10, CIFAR100, SVHN, FashionMNIST
+from torchvision.datasets import MNIST, CIFAR10, CIFAR100, SVHN, FashionMNIST, EMNIST
 from PIL import Image
 import torchvision
 import logging
@@ -124,6 +124,57 @@ class FashionMNIST_truncated(data.Dataset):
         if self.transform is not None:
             # Convert numpy array to PIL Image before applying transforms
             img = Image.fromarray(img, mode='L')  # 'L' mode for grayscale
+            img = self.transform(img)
+
+        if self.target_transform is not None:
+            target = self.target_transform(target)
+
+        return img, target
+
+    def __len__(self):
+        return len(self.data)
+
+class EMNISTLetters_truncated(data.Dataset):
+
+    def __init__(self, root, dataidxs=None, train=False, transform=None, target_transform=None, download=False):
+
+        self.root = root
+        self.dataidxs = dataidxs
+        self.train = train
+        self.transform = transform
+        self.target_transform = target_transform
+        self.download = download
+
+        self.data, self.target = self.__build_truncated_dataset__()
+
+    def __build_truncated_dataset__(self):
+        emnist_dataobj = EMNIST(
+            self.root,
+            split="letters",
+            train=self.train,
+            transform=None,
+            target_transform=None,
+            download=self.download,
+        )
+
+        data = emnist_dataobj.data.numpy()
+        target = np.array(emnist_dataobj.targets)
+        # Torchvision EMNIST letters are labelled 1..26. Keep a disjoint eval
+        # space from MNIST digits by shifting letters to 10..35.
+        target = target - 1 + 10
+
+        if self.dataidxs is not None:
+            data = data[self.dataidxs]
+            target = target[self.dataidxs]
+
+        return data, target
+
+    def __getitem__(self, index):
+
+        img, target = self.data[index], self.target[index]
+
+        if self.transform is not None:
+            img = Image.fromarray(img, mode='L')
             img = self.transform(img)
 
         if self.target_transform is not None:
@@ -318,7 +369,7 @@ class TinyImageNet_truncated(Dataset):
 def _image_size_for_dataset(dataset):
     if dataset in ('svhn', 'cifar10', 'cifar100', 'cifar10-100', 'cifar10+cifar100', 'tiny-imagenet'):
         return 32
-    if dataset in ('mnist', 'fashion-mnist'):
+    if dataset in ('mnist', 'mnist-emnist', 'fashion-mnist'):
         return 28
     return 32
 
@@ -404,7 +455,7 @@ def _positive_aug_spec(positive_aug):
 def num_classes_total_for_dataset(dataset: str) -> int:
     """Native label cardinality for **known**-class validation and full-train OpenMix bank (CIFAR-10 side only for hybrid)."""
     d = str(dataset).lower()
-    if d in ("mnist", "fashion-mnist", "svhn", "cifar10", "cifar10-100"):
+    if d in ("mnist", "mnist-emnist", "fashion-mnist", "svhn", "cifar10", "cifar10-100"):
         return 10
     if d == "cifar100":
         return 100
@@ -420,6 +471,8 @@ def num_eval_label_space_for_dataset(dataset: str) -> int:
     d = str(dataset).lower()
     if d == "cifar10-100":
         return 110  # CIFAR-10 test labels 0..9; CIFAR-100 (filtered) remapped to 10..109
+    if d == "mnist-emnist":
+        return 36  # MNIST test labels 0..9; EMNIST letters remapped to 10..35
     if d == "cifar10+cifar100":
         return 110
     return num_classes_total_for_dataset(dataset)
@@ -648,6 +701,29 @@ def get_osr_centralized_loaders(dataset, datadir, known_classes, train_bs, test_
                 transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))
             ])
         X_train, y_train, X_test, y_test = load_mnist_data(datadir)
+    elif dataset == 'mnist-emnist':
+        dl_obj = MNIST_truncated
+        if transform_train is None:
+            transform_train = transforms.Compose([
+                transforms.Grayscale(3),
+                transforms.ToTensor(),
+                transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))
+            ])
+            transform_test_mnist = transforms.Compose([
+                transforms.Grayscale(3),
+                transforms.ToTensor(),
+                transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))
+            ])
+            transform_test_emnist = transforms.Compose([
+                transforms.Grayscale(3),
+                transforms.ToTensor(),
+                transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))
+            ])
+        else:
+            transform_test_mnist = transform_test
+            transform_test_emnist = transform_test
+        X_train, y_train, X_test, y_test = load_mnist_data(datadir)
+        _, y_test_emnist = load_emnist_letters_data(datadir, train=False)
     elif dataset == 'svhn':
         dl_obj = SVHN_custom
         if transform_train is None:
@@ -794,6 +870,32 @@ def get_osr_centralized_loaders(dataset, datadir, known_classes, train_bs, test_
             download=False,
         )
         test_ds = ConcatDataset([ds10_test, ds100_test])
+    elif dataset == 'mnist-emnist':
+        train_ds = MNIST_truncated(
+            datadir,
+            dataidxs=train_idxs,
+            train=True,
+            transform=transform_train,
+            target_transform=target_transform_train,
+            download=False,
+        )
+        ds_mnist_test = MNIST_truncated(
+            datadir,
+            dataidxs=None,
+            train=False,
+            transform=transform_test_mnist,
+            target_transform=None,
+            download=False,
+        )
+        ds_emnist_letters_test = EMNISTLetters_truncated(
+            datadir,
+            dataidxs=None,
+            train=False,
+            transform=transform_test_emnist,
+            target_transform=None,
+            download=False,
+        )
+        test_ds = ConcatDataset([ds_mnist_test, ds_emnist_letters_test])
     elif dataset == 'tiny-imagenet':
         tiny_imagenet_path = os.path.join(datadir, "tiny-imagenet-200")
         train_ds = dl_obj(tiny_imagenet_path, dataidxs=train_idxs, train=True, transform=transform_train,
@@ -949,6 +1051,21 @@ def load_mnist_data(datadir):
     X_test, y_test = mnist_test_ds.data, mnist_test_ds.target
 
     return X_train, y_train, X_test, y_test
+
+def load_emnist_letters_data(datadir, train=False):
+    transform = transforms.Compose([transforms.ToTensor()])
+
+    print("Loading EMNIST letters data...")
+    print(f"datadir: {datadir}")
+    emnist_letters_ds = EMNISTLetters_truncated(
+        root=datadir,
+        train=train,
+        download=True,
+        transform=transform,
+    )
+    print("EMNIST letters data loaded.")
+
+    return emnist_letters_ds.data, emnist_letters_ds.target
 
 def load_svhn_data(datadir):
     transform = transforms.Compose([

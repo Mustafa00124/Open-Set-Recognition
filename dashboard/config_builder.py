@@ -18,6 +18,10 @@ _DATASET_ALIASES = {
     "cifar10_cifar100": "cifar10+cifar100",
     "c10+c100": "cifar10+cifar100",
     "c10c100": "cifar10+cifar100",
+    "mnist_emnist": "mnist-emnist",
+    "mnist+emnist": "mnist-emnist",
+    "mnist_letters": "mnist-emnist",
+    "mnist-emnist-letters": "mnist-emnist",
     "tiny_imagenet": "tiny-imagenet",
     "tinyimagenet": "tiny-imagenet",
 }
@@ -59,6 +63,30 @@ CIFAR10_100_PRESETS.update({
     }
     for version, max_per_class in _LARGE_VARIANT_MAX_PER_CLASS.items()
 })
+
+_MNIST_EMNIST_POOL_KNOWN = {
+    "a": ("A", "0,1,2,3,4,5,6,7,8,9"),
+    "b": ("B", "0,3,6,8,9"),
+    "c": ("C", "1,2,4,5,7"),
+    "d": ("D", "3,8"),
+    "e": ("E", "3,8,9"),
+    "f": ("F", "1,7"),
+    "g": ("G", "1,4,7"),
+    "h": ("H", "0,6"),
+    "i": ("I", "0,9"),
+    "j": ("J", "1,4,7"),
+    "k": ("K", "1,2,4"),
+}
+MNIST_EMNIST_PRESETS = {
+    f"preset:mnistemnist_pool_{pool_key}_v{version}": {
+        "known": known,
+        "pool": pool_name,
+        "version": version,
+        "max_per_class": max_per_class,
+    }
+    for pool_key, (pool_name, known) in _MNIST_EMNIST_POOL_KNOWN.items()
+    for version, max_per_class in _LARGE_VARIANT_MAX_PER_CLASS.items()
+}
 
 _TINY_RANDOM_POOL_SEEDS = {
     "a": ("A", 1401),
@@ -134,6 +162,18 @@ def _resolve_large_preset(dataset, known_spec):
     token = str(known_spec).strip()
     if dataset == "cifar10-100":
         meta = CIFAR10_100_PRESETS.get(token)
+        if meta is not None:
+            return {
+                "known_classes": meta["known"],
+                "max_train_samples_per_known_class": int(meta.get("max_per_class", 0) or 0),
+                "pool": str(meta.get("pool", "")).strip(),
+                "pool_version": str(meta.get("version", "")).strip(),
+            }
+        if token:
+            return {"known_classes": token, "max_train_samples_per_known_class": 0, "pool": None, "pool_version": None}
+        return None
+    if dataset == "mnist-emnist":
+        meta = MNIST_EMNIST_PRESETS.get(token)
         if meta is not None:
             return {
                 "known_classes": meta["known"],
@@ -373,7 +413,7 @@ def build_configs(
                         "pool_version": large_meta.get("pool_version"),
                     })
                     continue
-                if dataset in ("cifar10-100", "tiny-imagenet"):
+                if dataset in ("cifar10-100", "mnist-emnist", "tiny-imagenet"):
                     known_classes = resolve_known_classes_value(dataset, known_spec)
                 else:
                     # Grouped tokens (e.g. 50_known/variant1) exist only for datasets that define them
@@ -392,6 +432,14 @@ def build_configs(
                 # Default hybrid setting for legacy sweeps.
                 resolved_known_entries = [{
                     "known_classes": CIFAR10_100_PRESETS["preset:c10p100_pool_a_v1"]["known"],
+                    "max_train_samples_per_known_class": 0,
+                    "max_test_samples_per_known_class": 0,
+                    "pool": "A",
+                    "pool_version": "1",
+                }]
+            if dataset == "mnist-emnist" and not resolved_known_entries:
+                resolved_known_entries = [{
+                    "known_classes": MNIST_EMNIST_PRESETS["preset:mnistemnist_pool_a_v1"]["known"],
                     "max_train_samples_per_known_class": 0,
                     "max_test_samples_per_known_class": 0,
                     "pool": "A",
@@ -626,7 +674,7 @@ def params_to_configs(params):
             datadir=params.get("datadir", "data"),
             save_results=save_results,
             save_classifier=save_classifier,
-            result_dir=params.get("result_dir", "results/main_experiments/small"),
+            result_dir=params.get("result_dir", "results/main_experiments/large"),
             save_sample_images=params.get("save_sample_images", False),
             hp_sample_size=hp_sample_size,
             hp_sample_seed=hp_sample_seed,
@@ -665,7 +713,7 @@ def params_to_configs(params):
         datadir=params.get("datadir", "data"),
         save_results=save_results,
         save_classifier=save_classifier,
-        result_dir=params.get("result_dir", "results/main_experiments/small"),
+        result_dir=params.get("result_dir", "results/main_experiments/large"),
         save_sample_images=params.get("save_sample_images", False),
         neg_integration_list=neg_integration_list,
         contrastive_lambda_list=contrastive_lambda_list,

@@ -355,7 +355,7 @@ def main():
 
     channels, size = (
         (3, 32) if args.dataset in ['svhn', 'cifar10', 'cifar10-100', 'cifar100']
-        else (3, 28) if args.dataset in ['mnist', 'fashion-mnist']
+        else (3, 28) if args.dataset in ['mnist', 'mnist-emnist', 'fashion-mnist']
         else (3, 32) if args.dataset == 'tiny-imagenet'
         else (3, 224)
     )

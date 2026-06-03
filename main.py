@@ -389,7 +389,7 @@ def _openmix_bank_path_stem(args):
     nv = int(getattr(args, "openmix_bank_num_versions", 5))
     gc = int(getattr(args, "openmix_max_grabcut", 32))
     ds = str(getattr(args, "dataset", "")).lower()
-    stem_ds = "cifar10" if ds == "cifar10-100" else args.dataset
+    stem_ds = "cifar10" if ds == "cifar10-100" else ("mnist" if ds == "mnist-emnist" else args.dataset)
     return f"{stem_ds}_fulltrain_gc{gc}_nv{nv}"
 
 
@@ -524,7 +524,7 @@ def get_args(argv=None):
     parser.add_argument('--no_save_results', action='store_true',
                         help='Do not save any results to disk (no result_dir, no classifier; for quick testing).')
     parser.add_argument('--save_classifier', action='store_true', help='Save model weights (ignored if --no_save_results)')
-    parser.add_argument('--result_dir', type=str, default='results/main_experiments/small', help='Output directory (used only when saving results)')
+    parser.add_argument('--result_dir', type=str, default='results/main_experiments/large', help='Output directory (used only when saving results)')
     parser.add_argument('--save_sample_images', action='store_true',
                         help='Save sample visuals: pos/neg pairs, or for openmix under .../<dataset>/openmix/ (original, openmixup, opencutout_*, opencutmix_*).')
     parser.add_argument('--no_bls_evt', action='store_true', help='Do not compute BLS/EVT unknown accuracy (skip train_loader in evaluation)')
@@ -846,7 +846,7 @@ def _run_eval_only(args):
 
     channels, size = (
         (3, 32) if args.dataset in ['svhn', 'cifar10', 'cifar100', 'cifar10-100', 'cifar10+cifar100']
-        else (3, 28) if args.dataset in ['mnist', 'fashion-mnist']
+        else (3, 28) if args.dataset in ['mnist', 'mnist-emnist', 'fashion-mnist']
         else (3, 32) if args.dataset == 'tiny-imagenet'
         else (3, 224)
     )
@@ -1114,7 +1114,7 @@ def main():
 
     channels, size = (
         (3, 32) if args.dataset in ['svhn', 'cifar10', 'cifar100', 'cifar10-100', 'cifar10+cifar100']
-        else (3, 28) if args.dataset in ['mnist', 'fashion-mnist']
+        else (3, 28) if args.dataset in ['mnist', 'mnist-emnist', 'fashion-mnist']
         else (3, 32) if args.dataset == 'tiny-imagenet'
         else (3, 224)
     )
@@ -1156,7 +1156,8 @@ def main():
             )
             perm_resolved = str(Path(args.permutation_path).resolve())
             print(f"Precomputing OpenMix negative bank (this may take a while) -> {write_path}")
-            _bank_ds = "cifar10" if str(args.dataset).lower() == "cifar10-100" else args.dataset
+            _ds_lower = str(args.dataset).lower()
+            _bank_ds = "cifar10" if _ds_lower == "cifar10-100" else ("mnist" if _ds_lower == "mnist-emnist" else args.dataset)
             precompute_openmix_negative_bank(
                 det_loader.dataset,
                 _bank_ds,
@@ -1275,7 +1276,7 @@ def main():
             path_method = f"{method_saved}{mode_suffix}"
         else:
             path_method = f"{method_saved}{mode_suffix}" if has_negatives else method_saved
-        if str(args.dataset).lower() in ("cifar10-100", "cifar10+cifar100", "tiny-imagenet") and str(getattr(args, "pool", "") or "").strip():
+        if str(args.dataset).lower() in ("cifar10-100", "mnist-emnist", "cifar10+cifar100", "tiny-imagenet") and str(getattr(args, "pool", "") or "").strip():
             pool_name = str(args.pool).strip()
             pool_ver = str(getattr(args, "pool_version", "") or "").strip()
             pool_key = f"pool_{pool_name}{pool_ver}".replace(" ", "_")

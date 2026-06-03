@@ -10,8 +10,7 @@ Training / dashboard index into this bank with **global** training indices (see 
 Examples::
 
   python precompute_openmix_banks.py
-  python precompute_openmix_banks.py --datasets mnist cifar10 --device cuda
-  python precompute_openmix_banks.py --force --datasets svhn
+  python precompute_openmix_banks.py --datasets mnist-emnist cifar10-100 --device cuda
 """
 from __future__ import annotations
 
@@ -33,13 +32,17 @@ try:
 except ImportError:
     from openmix_train import precompute_openmix_negative_bank
 
-DEFAULT_DATASETS = ["mnist", "fashion-mnist", "svhn", "cifar10", "cifar10-100", "cifar100", "tiny-imagenet"]
+DEFAULT_DATASETS = ["mnist", "mnist-emnist", "cifar10-100"]
 
 
 def _openmix_bank_stem_dataset(dataset: str) -> str:
-    """``cifar10-100`` uses the same full-train bank files as ``cifar10``."""
+    """Hybrid datasets use the same full-train bank files as their known-side dataset."""
     d = str(dataset).lower().strip()
-    return "cifar10" if d == "cifar10-100" else str(dataset)
+    if d == "cifar10-100":
+        return "cifar10"
+    if d == "mnist-emnist":
+        return "mnist"
+    return str(dataset)
 
 
 def openmix_bank_write_path(dataset: str, gc: int, nv: int, datadir: Path) -> Path:

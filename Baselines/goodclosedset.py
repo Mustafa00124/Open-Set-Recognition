@@ -405,7 +405,7 @@ def get_transform(transform_type='default', image_size=32, args=None, dataset=No
     if transform_type is None or transform_type == 'none':
         return (None, None)
 
-    is_grayscale = dataset in ('mnist', 'fashion-mnist')
+    is_grayscale = dataset in ('mnist', 'mnist-emnist', 'fashion-mnist')
     # For grayscale datasets, use 3-channel conversion and generic normalize so output matches model expectation (3, H, W)
     mean_3ch = (0.5, 0.5, 0.5)
     std_3ch = (0.5, 0.5, 0.5)

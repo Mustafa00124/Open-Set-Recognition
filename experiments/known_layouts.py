@@ -53,7 +53,7 @@ def _allowed_counts_for_dataset(dataset: str, max_classes: int) -> set:
     # Keep only counts that are valid for the dataset class budget.
     base = set(range(1, 10)) | {50, 100}
     # Hybrid CIFAR-10-vs-100 uses a fixed 10-known setup in practice.
-    if str(dataset).lower() == "cifar10-100":
+    if str(dataset).lower() in ("cifar10-100", "mnist-emnist"):
         base.add(10)
     return {k for k in base if k <= int(max_classes)}
 
@@ -62,6 +62,7 @@ def _normalize_layout_counts(layouts: Dict[str, Dict[str, Dict[str, Tuple[int, .
     normalized = copy.deepcopy(layouts)
     dataset_class_budget = {
         "mnist": 10,
+        "mnist-emnist": 10,
         "fashion-mnist": 10,
         "cifar10": 10,
         "cifar10-100": 10,
@@ -85,6 +86,18 @@ def _normalize_layout_counts(layouts: Dict[str, Dict[str, Dict[str, Tuple[int, .
 
 DATASET_CLASS_NAMES = {
     "mnist": {
+        0: "0",
+        1: "1",
+        2: "2",
+        3: "3",
+        4: "4",
+        5: "5",
+        6: "6",
+        7: "7",
+        8: "8",
+        9: "9",
+    },
+    "mnist-emnist": {
         0: "0",
         1: "1",
         2: "2",
@@ -251,6 +264,8 @@ CIFAR100_CLASS_NAMES = [
     "worm",
 ]
 
+EMNIST_LETTER_NAMES = [chr(ord("A") + i) for i in range(26)]
+
 
 def describe_class_name(dataset: str, class_id: int) -> str:
     """Return a human-readable class name for a dataset-specific class id."""
@@ -263,6 +278,14 @@ def describe_class_name(dataset: str, class_id: int) -> str:
             idx = cls - 10
             if 0 <= idx < len(CIFAR100_CLASS_NAMES):
                 return CIFAR100_CLASS_NAMES[idx]
+            return str(cls)
+    if dataset_key == "mnist-emnist":
+        if 0 <= cls < 10:
+            return DATASET_CLASS_NAMES["mnist"].get(cls, str(cls))
+        if 10 <= cls < 36:
+            idx = cls - 10
+            if 0 <= idx < len(EMNIST_LETTER_NAMES):
+                return EMNIST_LETTER_NAMES[idx]
             return str(cls)
     if dataset_key == "cifar100":
         if 0 <= cls < len(CIFAR100_CLASS_NAMES):
@@ -346,6 +369,8 @@ _BUILTIN_LAYOUTS["cifar100"] = _large_class_dataset_known_layouts(100)
 _BUILTIN_LAYOUTS["tiny-imagenet"] = _large_class_dataset_known_layouts(200)
 _BUILTIN_LAYOUTS["cifar10-100"] = copy.deepcopy(_BUILTIN_LAYOUTS["cifar10"])
 _BUILTIN_LAYOUTS["cifar10-100"]["10_known"] = {"variant1": tuple(range(10))}
+_BUILTIN_LAYOUTS["mnist-emnist"] = copy.deepcopy(_BUILTIN_LAYOUTS["mnist"])
+_BUILTIN_LAYOUTS["mnist-emnist"]["10_known"] = {"variant1": tuple(range(10))}
 
 GROUPED_KNOWN_LAYOUTS: Dict[str, Dict[str, Dict[str, Tuple[int, ...]]]] = _load_grouped_known_layouts()
 

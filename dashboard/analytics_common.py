@@ -5,11 +5,12 @@ Used by the Results & Analytics page and the Insights module.
 import pandas as pd
 import numpy as np
 
-SMALL_DATASETS_FIXED = ["mnist", "fashion-mnist", "svhn", "cifar10"]
-LARGE_DATASETS_FIXED = ["cifar10-100", "cifar100", "tiny-imagenet"]
+SMALL_DATASETS_FIXED = []
+LARGE_DATASETS_FIXED = ["cifar10-100", "mnist-emnist"]
 ALL_DATASETS_FIXED = SMALL_DATASETS_FIXED + LARGE_DATASETS_FIXED
 DATASET_DISPLAY_NAMES = {
     "mnist": "MNIST",
+    "mnist-emnist": "MNIST+Letters",
     "fashion-mnist": "FMNIST",
     "cifar10": "CIF10",
     "cifar10-100": "C10+100",
@@ -42,7 +43,7 @@ def canonical_epoch_for_dataset(dataset: str) -> int:
     d = str(dataset).strip()
     if d in ("cifar10", "cifar10-100"):
         return 100
-    if d in ("mnist", "fashion-mnist", "svhn"):
+    if d in ("mnist", "mnist-emnist", "fashion-mnist", "svhn"):
         return 20
     if d == "cifar100":
         return 100

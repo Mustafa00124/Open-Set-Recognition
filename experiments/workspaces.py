@@ -23,13 +23,13 @@ MAIN_ABLATION_TO_TRAIN_METHOD = {
     "both_ra": "b_ra",
 }
 
-RESULT_ROOT_MAIN = "results/main_experiments/small"
+RESULT_ROOT_MAIN = "results/main_experiments/large"
 RESULT_ROOT_MAIN_LARGE = "results/main_experiments/large"
-RESULT_ROOT_HP = "results/hp_ablation/small"
+RESULT_ROOT_HP = "results/hp_ablation/large"
 RESULT_ROOT_HP_LARGE = "results/hp_ablation/large"
-RESULT_ROOT_NEGATIVE = "results/negative_ablation/small"
+RESULT_ROOT_NEGATIVE = "results/negative_ablation/large"
 RESULT_ROOT_NEGATIVE_LARGE = "results/negative_ablation/large"
-RESULT_ROOT_POSITIVE = "results/positive_ablation/small"
+RESULT_ROOT_POSITIVE = "results/positive_ablation/large"
 RESULT_ROOT_POSITIVE_LARGE = "results/positive_ablation/large"
 
 # rglob scan roots (include both small/ and large/ trees)

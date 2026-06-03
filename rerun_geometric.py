@@ -59,7 +59,7 @@ def _decode_known_classes(payload: dict) -> list[int]:
 
 def _dataset_shape(dataset: str) -> tuple[int, int]:
     dataset = str(dataset or "").lower()
-    if dataset in {"mnist", "fashion-mnist"}:
+    if dataset in {"mnist", "mnist-emnist", "fashion-mnist"}:
         return 1, 28
     if dataset in {"cifar10", "cifar10-100", "cifar100", "svhn"}:
         return 3, 32

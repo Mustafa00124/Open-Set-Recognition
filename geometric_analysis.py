@@ -83,7 +83,7 @@ def _dataset_denorm_stats(dataset: str, label: int | None = None):
         if label is not None and int(label) < 10:
             return (0.4914, 0.4822, 0.4465), (0.2023, 0.1994, 0.2010)
         return (0.5071, 0.4865, 0.4409), (0.2673, 0.2564, 0.2762)
-    if ds in {"mnist", "fashion-mnist"}:
+    if ds in {"mnist", "mnist-emnist", "fashion-mnist"}:
         return (0.5, 0.5, 0.5), (0.5, 0.5, 0.5)
     if ds == "tiny-imagenet":
         return (0.4802, 0.4481, 0.3975), (0.2302, 0.2265, 0.2262)

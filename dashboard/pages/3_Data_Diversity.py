@@ -3598,7 +3598,6 @@ section_choice = st.radio(
     options=[
         "Results",
         "Compare class samples",
-        "Known preset (small)",
     ],
     horizontal=True,
     key="class_similarity_bottom_section_v2",
@@ -4101,9 +4100,6 @@ if section_choice == "Results":
                                             sort_mode=str(sort_mode),
                                             allow_unknown_head=selected_population_key in {"negative", "combined"},
                                         )
-
-elif section_choice == "Known preset (small)":
-    _render_small_known_presets()
 
 elif section_choice == "Compare class samples":
     st.caption(

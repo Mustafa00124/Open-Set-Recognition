@@ -287,7 +287,7 @@ def _openmix_bank_path_stem(args):
     nv = int(getattr(args, "openmix_bank_num_versions", 5))
     gc = int(getattr(args, "openmix_max_grabcut", 32))
     ds = str(getattr(args, "dataset", "")).lower()
-    stem_ds = "cifar10" if ds == "cifar10-100" else args.dataset
+    stem_ds = "cifar10" if ds == "cifar10-100" else ("mnist" if ds == "mnist-emnist" else args.dataset)
     return f"{stem_ds}_fulltrain_gc{gc}_nv{nv}"
 
 
@@ -397,7 +397,8 @@ def _prepare_openmix_bank(args, device, num_classes_total):
             args=args,
         )
         print(f"Precomputing OpenMix negative bank -> {write_path}", flush=True)
-        bank_ds = "cifar10" if str(args.dataset).lower() == "cifar10-100" else args.dataset
+        ds_key = str(args.dataset).lower()
+        bank_ds = "cifar10" if ds_key == "cifar10-100" else ("mnist" if ds_key == "mnist-emnist" else args.dataset)
         precompute_openmix_negative_bank(
             det_loader.dataset,
             bank_ds,
@@ -479,7 +480,7 @@ def main():
         out_dim = k
     args.num_known_classes = k
 
-    channels, size = (3, 32)
+    channels, size = (3, 28) if str(args.dataset).lower() == "mnist-emnist" else (3, 32)
     device = torch.device(args.device)
     print(
         f"Custom diversity training: dataset={args.dataset}, method={full_method}, "

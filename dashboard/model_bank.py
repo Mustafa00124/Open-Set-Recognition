@@ -77,17 +77,17 @@ except ImportError:
     WORKSPACE_CONFIGS = {
         "main_experiments": {
             "label": "Main Experiments",
-            "result_dir": "results/main_experiments/small",
+            "result_dir": "results/main_experiments/large",
             "result_scan_dir": "results/main_experiments",
         },
         "hp_ablation": {
             "label": "HP Ablation",
-            "result_dir": "results/hp_ablation/small",
+            "result_dir": "results/hp_ablation/large",
             "result_scan_dir": "results/hp_ablation",
         },
         "negative_ablation": {
             "label": "Neg Ablation",
-            "result_dir": "results/negative_ablation/small",
+            "result_dir": "results/negative_ablation/large",
             "result_scan_dir": "results/negative_ablation",
         },
     }
