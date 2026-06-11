@@ -23,7 +23,12 @@ Thumbs.db
 # Project data and generated outputs (do not commit)
 data/
 results/
+!dashboard/pages/results/
+!dashboard/pages/results/**
+!dashboard/services/results/
+!dashboard/services/results/**
 diversity_results/
+geometry_results/
 similarity_result/
 results_old/
 latent_visualization/
@@ -31,6 +36,11 @@ latent_visualization/
 # Dashboard runtime state/artifacts (do not commit)
 dashboard/dashboard.db
 dashboard/run_state.json
+dashboard/runtime/
+dashboard/cache/*
+!dashboard/cache/README.md
+dashboard/pages/**/__pycache__/
+dashboard/services/**/__pycache__/
 dashboard/current_progress_*.json
 dashboard/queue_logs/*.log
 dashboard/latent_jobs/*.log

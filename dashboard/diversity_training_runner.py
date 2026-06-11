@@ -63,11 +63,11 @@ def _build_training_cmd(job: dict, progress_path: Path) -> list[str]:
     cfg = dict(job.get("config") or {})
     if not cfg and job.get("argv"):
         return [str(x) for x in job["argv"]]
-    script = PROJECT_ROOT / "custom_diversity_training.py"
     cmd = [
         sys.executable,
         "-u",
-        str(script),
+        "-m",
+        "geometric.utils.custom_diversity_training",
         "--dataset",
         str(cfg.get("dataset") or "cifar10+cifar100"),
         "--model",
@@ -81,7 +81,7 @@ def _build_training_cmd(job: dict, progress_path: Path) -> list[str]:
         "--datadir",
         str(cfg.get("datadir") or "./data"),
         "--result_dir",
-        str(cfg.get("result_root") or "diversity_results"),
+        str(cfg.get("result_root") or "geometry_results/diversity"),
         "--device",
         str(cfg.get("device") or "cpu"),
         "--batch-size",
@@ -161,7 +161,7 @@ def _run_one_job(cmd: list[str], state_path: Path, log_fh) -> tuple[bool, str]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run one Data Diversity training queue.")
+    parser = argparse.ArgumentParser(description="Run one Data training queue.")
     parser.add_argument("--state_path", required=True)
     parser.add_argument("--progress_path", required=True)
     parser.add_argument("--log_path", required=True)
@@ -209,7 +209,7 @@ def main() -> int:
 
     exit_code = 0
     with open(log_path, "w", encoding="utf-8") as log_fh:
-        _emit(f"=== Data Diversity training queue started { _stamp() } ===\n", log_fh=log_fh)
+        _emit(f"=== Data training queue started { _stamp() } ===\n", log_fh=log_fh)
         _emit(f"{len(jobs)} job(s)\n", log_fh=log_fh)
         for idx in range(start_index, len(jobs)):
             if _queue_cancel_requested(state_path):

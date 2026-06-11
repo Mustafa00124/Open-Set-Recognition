@@ -11,9 +11,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from dashboard.similarity_ui import (
+from geometric.metrics.diversity import (
     compute_inter_class_image_diversity,
+    compute_image_geometric_metrics,
     compute_semantic_inter_class_diversity,
+    compute_semantic_geometric_metrics,
     compute_semantic_within_class_diversity,
     compute_within_class_image_diversity,
     discover_custom_model_runs,
@@ -99,7 +101,7 @@ def _job_finish(status: str, *, error: str | None = None) -> None:
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Background task runner for class-similarity dashboard jobs.")
     parser.add_argument("--task", required=True, choices=["image_space", "semantic_dino", "custom_metrics"])
-    parser.add_argument("--scope", default="both", choices=["within", "inter", "both"])
+    parser.add_argument("--scope", default="both", choices=["within", "inter", "geometry", "both"])
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--split", default="test", choices=["train", "test"])
     parser.add_argument("--datadir", default="./data")
@@ -112,11 +114,18 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--pairwise_target_samples", type=int, default=250)
     parser.add_argument("--within_pairwise_target_samples", type=int, default=500)
     parser.add_argument("--pairwise_rng_seed", type=int, default=0)
+    parser.add_argument(
+        "--semantic_scope",
+        action="append",
+        choices=["within", "inter", "geometry", "all"],
+        default=[],
+        help="Semantic metric groups to recompute. Repeat for multiple groups. Default is all groups.",
+    )
     parser.add_argument("--recompute", action="store_true")
     parser.add_argument("--model")
     parser.add_argument("--custom_method", default="none")
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--result_root", default="diversity_results")
+    parser.add_argument("--result_root", default="geometry_results/diversity")
     parser.add_argument("--run_dir")
     parser.add_argument("--device", default="cpu")
     return parser.parse_args()
@@ -126,20 +135,45 @@ def _use_train(args: argparse.Namespace) -> bool:
     return str(args.split).strip().lower() == "train"
 
 
+def _semantic_scopes(args: argparse.Namespace, allowed: tuple[str, ...]) -> set[str]:
+    raw = [str(v).strip().lower() for v in (getattr(args, "semantic_scope", None) or []) if str(v).strip()]
+    allowed_set = set(allowed)
+    if not raw or "all" in raw:
+        return set(allowed_set)
+    selected = {v for v in raw if v in allowed_set}
+    return selected or set(allowed_set)
+
+
 def _inter_anchor_ids(dataset_key: str):
-    return list(range(10)) if str(dataset_key).strip().lower() == "cifar10-to-cifar100" else None
+    key = str(dataset_key).strip().lower()
+    return list(range(10)) if key in ("cifar10-to-cifar100", "mnist-to-emnist") else None
 
 
 def _inter_candidate_ids(dataset_key: str):
-    return list(range(10, 110)) if str(dataset_key).strip().lower() == "cifar10-to-cifar100" else None
+    key = str(dataset_key).strip().lower()
+    if key == "cifar10-to-cifar100":
+        return list(range(10, 110))
+    if key == "mnist-to-emnist":
+        return list(range(10, 36))
+    return None
 
 
 def _inter_compute_dataset_key(dataset_key: str) -> str:
-    return "cifar10-to-cifar100" if str(dataset_key).strip().lower() == "cifar100" else str(dataset_key)
+    key = str(dataset_key).strip().lower()
+    if key in ("cifar100", "cifar10-100", "cifar10+cifar100"):
+        return "cifar10-to-cifar100"
+    if key in ("mnist-emnist", "mnist+emnist"):
+        return "mnist-to-emnist"
+    return str(dataset_key)
 
 
 SEMANTIC_INTER_CACHE_VERSION = "classifier_weight_projection_v3"
 SEMANTIC_WITHIN_CACHE_VERSION = "within_pairwise_v1"
+SEMANTIC_GEOMETRY_CACHE_VERSION = "twonn_density_purity_margin_pairshare_v2"
+SEMANTIC_GEOMETRY_DENSITY_K = 10
+SEMANTIC_GEOMETRY_PURITY_KS = (5, 10, 20)
+SEMANTIC_GEOMETRY_MARGIN_K = 10
+SEMANTIC_GEOMETRY_MARGIN_ANCHOR_SAMPLES_PER_CLASS = 128
 
 
 def _saved_custom_method_label(method: str) -> str:
@@ -169,6 +203,18 @@ def _run_image_space(args: argparse.Namespace) -> None:
         "max_images_per_class": int(args.max_images_per_class),
         "fourier_low_freq_size": int(args.fourier_low_freq_size),
         "lab_bins_per_channel": int(args.lab_bins_per_channel),
+    }
+    geometry_key = {
+        "dataset_key": args.dataset,
+        "use_train": _use_train(args),
+        "max_images_per_class": int(args.max_images_per_class),
+        "source_kind": "image",
+        "density_k": int(SEMANTIC_GEOMETRY_DENSITY_K),
+        "purity_ks": list(SEMANTIC_GEOMETRY_PURITY_KS),
+        "margin_k": int(SEMANTIC_GEOMETRY_MARGIN_K),
+        "margin_anchor_samples_per_class": int(SEMANTIC_GEOMETRY_MARGIN_ANCHOR_SAMPLES_PER_CLASS),
+        "margin_rng_seed": int(args.rng_seed),
+        "metrics_version": SEMANTIC_GEOMETRY_CACHE_VERSION,
     }
     datadir = Path(args.datadir)
     if args.scope in ("within", "both"):
@@ -244,11 +290,43 @@ def _run_image_space(args: argparse.Namespace) -> None:
         print(f"Saved inter-class cache: {path}", flush=True)
     elif args.scope in ("inter", "both"):
         print("Inter-class image-space cache already present; skipping.", flush=True)
+    if args.scope in ("geometry", "both") and (args.recompute or load_class_similarity_cache("image_geometry", geometry_key) is None):
+        _merge_job_state(stage="geometry", stage_label="Image geometry")
+        print("Computing image-space neighborhood geometry...", flush=True)
+        geometry_rows = compute_image_geometric_metrics(
+            datadir,
+            args.dataset,
+            use_train=_use_train(args),
+            max_images_per_class=args.max_images_per_class,
+            density_k=int(SEMANTIC_GEOMETRY_DENSITY_K),
+            purity_ks=tuple(int(k) for k in SEMANTIC_GEOMETRY_PURITY_KS),
+            margin_k=int(SEMANTIC_GEOMETRY_MARGIN_K),
+            margin_anchor_samples_per_class=int(SEMANTIC_GEOMETRY_MARGIN_ANCHOR_SAMPLES_PER_CLASS),
+            margin_rng_seed=int(args.rng_seed),
+            progress_callback=lambda **info: _publish_progress(
+                {
+                    "task": args.task,
+                    "stage": "geometry",
+                    "stage_label": "Image geometry",
+                    "dataset_key": info.get("dataset_key"),
+                    "class_index": int(info.get("class_index", 0) or 0),
+                    "class_position": int(info.get("class_position", 0) or 0),
+                    "class_total": int(info.get("class_total", 0) or 0),
+                    "sample_count": int(info.get("sample_count", 0) or 0),
+                    "source_kind": info.get("source_kind"),
+                }
+            ),
+        )
+        path = save_class_similarity_cache("image_geometry", geometry_key, geometry_rows)
+        print(f"Saved image geometry cache: {path}", flush=True)
+    elif args.scope in ("geometry", "both"):
+        print("Image geometry cache already present; skipping.", flush=True)
     _job_finish("completed")
 
 
 def _run_semantic_dino(args: argparse.Namespace) -> None:
     _job_start(args)
+    selected_scopes = _semantic_scopes(args, ("within", "inter", "geometry"))
     inter_dataset = _inter_compute_dataset_key(args.dataset)
     within_key = {
         "dataset_key": args.dataset,
@@ -270,9 +348,22 @@ def _run_semantic_dino(args: argparse.Namespace) -> None:
         "pairwise_rng_seed": int(args.pairwise_rng_seed),
         "metrics_version": SEMANTIC_INTER_CACHE_VERSION,
     }
+    geometry_key = {
+        "dataset_key": args.dataset,
+        "use_train": _use_train(args),
+        "max_images_per_class": int(args.max_images_per_class),
+        "batch_size": int(args.batch_size),
+        "source_kind": "dino",
+        "density_k": int(SEMANTIC_GEOMETRY_DENSITY_K),
+        "purity_ks": list(SEMANTIC_GEOMETRY_PURITY_KS),
+        "margin_k": int(SEMANTIC_GEOMETRY_MARGIN_K),
+        "margin_anchor_samples_per_class": int(SEMANTIC_GEOMETRY_MARGIN_ANCHOR_SAMPLES_PER_CLASS),
+        "margin_rng_seed": int(args.pairwise_rng_seed),
+        "metrics_version": SEMANTIC_GEOMETRY_CACHE_VERSION,
+    }
     datadir = Path(args.datadir)
     backend = None
-    if args.recompute or load_class_similarity_cache("semantic_within", within_key) is None:
+    if "within" in selected_scopes and (args.recompute or load_class_similarity_cache("semantic_within", within_key) is None):
         _merge_job_state(stage="within", stage_label="Within class")
         print("Loading DINOv2 backend...")
         backend = backend or load_dino_embedding_backend(device=args.device)
@@ -303,9 +394,9 @@ def _run_semantic_dino(args: argparse.Namespace) -> None:
         )
         path = save_class_similarity_cache("semantic_within", within_key, within_rows)
         print(f"Saved within-class cache: {path}")
-    else:
+    elif "within" in selected_scopes:
         print("Within-class DINO semantic cache already present; skipping.")
-    if args.recompute or load_class_similarity_cache("semantic_inter", inter_key) is None:
+    if "inter" in selected_scopes and (args.recompute or load_class_similarity_cache("semantic_inter", inter_key) is None):
         _merge_job_state(stage="inter", stage_label="Inter class")
         backend = backend or load_dino_embedding_backend(device=args.device)
         print("Computing inter-class semantic diversity...")
@@ -337,13 +428,49 @@ def _run_semantic_dino(args: argparse.Namespace) -> None:
         )
         path = save_class_similarity_cache("semantic_inter", inter_key, inter_rows)
         print(f"Saved inter-class cache: {path}")
-    else:
+    elif "inter" in selected_scopes:
         print("Inter-class DINO semantic cache already present; skipping.")
+    if "geometry" in selected_scopes and (args.recompute or load_class_similarity_cache("semantic_geometry", geometry_key) is None):
+        _merge_job_state(stage="geometry", stage_label="Embedding geometry")
+        backend = backend or load_dino_embedding_backend(device=args.device)
+        print("Computing DINO embedding geometry metrics...")
+        geometry_rows = compute_semantic_geometric_metrics(
+            datadir,
+            args.dataset,
+            use_train=_use_train(args),
+            max_images_per_class=args.max_images_per_class,
+            batch_size=args.batch_size,
+            backend=backend,
+            density_k=int(SEMANTIC_GEOMETRY_DENSITY_K),
+            purity_ks=tuple(int(k) for k in SEMANTIC_GEOMETRY_PURITY_KS),
+            margin_k=int(SEMANTIC_GEOMETRY_MARGIN_K),
+            margin_anchor_samples_per_class=int(SEMANTIC_GEOMETRY_MARGIN_ANCHOR_SAMPLES_PER_CLASS),
+            margin_rng_seed=int(args.pairwise_rng_seed),
+            progress_callback=lambda **info: _publish_progress(
+                {
+                    "task": args.task,
+                    "stage": "geometry",
+                    "stage_label": "Embedding geometry",
+                    "dataset_key": info.get("dataset_key"),
+                    "class_index": int(info.get("class_index", 0) or 0),
+                    "class_position": int(info.get("class_position", 0) or 0),
+                    "class_total": int(info.get("class_total", 0) or 0),
+                    "sample_count": int(info.get("sample_count", 0) or 0),
+                    "source_kind": info.get("source_kind"),
+                    "batch_size": int(args.batch_size),
+                }
+            ),
+        )
+        path = save_class_similarity_cache("semantic_geometry", geometry_key, geometry_rows)
+        print(f"Saved DINO embedding geometry cache: {path}")
+    elif "geometry" in selected_scopes:
+        print("DINO embedding geometry cache already present; skipping.")
     _job_finish("completed")
 
 
 def _run_custom_metrics(args: argparse.Namespace) -> None:
     _job_start(args)
+    selected_scopes = _semantic_scopes(args, ("within", "inter", "geometry"))
     if args.run_dir:
         run_dir = Path(args.run_dir)
     else:
@@ -367,6 +494,8 @@ def _run_custom_metrics(args: argparse.Namespace) -> None:
     inter_dataset = _inter_compute_dataset_key(args.dataset)
     if str(args.dataset).strip().lower() == "cifar10+cifar100":
         inter_dataset = "cifar10-to-cifar100"
+    elif str(args.dataset).strip().lower() == "mnist+emnist":
+        inter_dataset = "mnist-to-emnist"
     include_unknown_head = bool(backend.get("has_unknown_head") and inter_dataset == "cifar10-to-cifar100")
     within_key = {
         "dataset_key": args.dataset,
@@ -393,68 +522,118 @@ def _run_custom_metrics(args: argparse.Namespace) -> None:
         "metrics_version": SEMANTIC_INTER_CACHE_VERSION,
         "include_unknown_head": bool(include_unknown_head),
     }
+    geometry_key = {
+        "dataset_key": args.dataset,
+        "use_train": _use_train(args),
+        "max_images_per_class": int(args.max_images_per_class),
+        "batch_size": int(args.batch_size),
+        "source_kind": "custom",
+        "run_dir": str(run_dir),
+        "seed": int(args.seed),
+        "density_k": int(SEMANTIC_GEOMETRY_DENSITY_K),
+        "purity_ks": list(SEMANTIC_GEOMETRY_PURITY_KS),
+        "margin_k": int(SEMANTIC_GEOMETRY_MARGIN_K),
+        "margin_anchor_samples_per_class": int(SEMANTIC_GEOMETRY_MARGIN_ANCHOR_SAMPLES_PER_CLASS),
+        "margin_rng_seed": int(args.pairwise_rng_seed),
+        "metrics_version": SEMANTIC_GEOMETRY_CACHE_VERSION,
+    }
 
-    _merge_job_state(stage="within", stage_label="Custom embeddings: within")
-    print("Computing custom semantic within-class diversity...")
-    within_rows = compute_semantic_within_class_diversity(
-        Path(args.datadir),
-        args.dataset,
-        use_train=_use_train(args),
-        max_images_per_class=args.max_images_per_class,
-        batch_size=args.batch_size,
-        backend=backend,
-        pairwise_target_samples=int(args.within_pairwise_target_samples),
-        pairwise_rng_seed=int(args.pairwise_rng_seed),
-        progress_callback=lambda **info: _publish_progress(
-            {
-                "task": args.task,
-                "stage": "within",
-                "stage_label": "Custom embeddings: within",
-                "dataset_key": info.get("dataset_key"),
-                "class_index": int(info.get("class_index", 0) or 0),
-                "class_position": int(info.get("class_position", 0) or 0),
-                "class_total": int(info.get("class_total", 0) or 0),
-                "sample_count": int(info.get("sample_count", 0) or 0),
-                "source_kind": info.get("source_kind"),
-                "batch_size": int(args.batch_size),
-            }
-        ),
-    )
-    path = save_class_similarity_cache("semantic_within", within_key, within_rows)
-    print(f"Saved within-class custom semantic cache: {path}")
+    if "within" in selected_scopes:
+        _merge_job_state(stage="within", stage_label="Custom embeddings: within")
+        print("Computing custom semantic within-class diversity...")
+        within_rows = compute_semantic_within_class_diversity(
+            Path(args.datadir),
+            args.dataset,
+            use_train=_use_train(args),
+            max_images_per_class=args.max_images_per_class,
+            batch_size=args.batch_size,
+            backend=backend,
+            pairwise_target_samples=int(args.within_pairwise_target_samples),
+            pairwise_rng_seed=int(args.pairwise_rng_seed),
+            progress_callback=lambda **info: _publish_progress(
+                {
+                    "task": args.task,
+                    "stage": "within",
+                    "stage_label": "Custom embeddings: within",
+                    "dataset_key": info.get("dataset_key"),
+                    "class_index": int(info.get("class_index", 0) or 0),
+                    "class_position": int(info.get("class_position", 0) or 0),
+                    "class_total": int(info.get("class_total", 0) or 0),
+                    "sample_count": int(info.get("sample_count", 0) or 0),
+                    "source_kind": info.get("source_kind"),
+                    "batch_size": int(args.batch_size),
+                }
+            ),
+        )
+        path = save_class_similarity_cache("semantic_within", within_key, within_rows)
+        print(f"Saved within-class custom semantic cache: {path}")
 
-    _merge_job_state(stage="inter", stage_label="Custom embeddings: inter")
-    print("Computing custom semantic inter-class diversity...")
-    inter_rows = compute_semantic_inter_class_diversity(
-        Path(args.datadir),
-        inter_dataset,
-        use_train=_use_train(args),
-        max_images_per_class=args.max_images_per_class,
-        batch_size=args.batch_size,
-        backend=backend,
-        anchor_class_ids=_inter_anchor_ids(inter_dataset),
-        candidate_class_ids=list((_inter_candidate_ids(inter_dataset) or [])) + ([110] if include_unknown_head else []),
-        pairwise_target_samples=int(args.pairwise_target_samples),
-        pairwise_rng_seed=int(args.pairwise_rng_seed),
-        extra_class_embeddings={110: backend.get("unknown_head_vector")} if include_unknown_head and backend.get("unknown_head_vector") is not None else None,
-        extra_class_names={110: "unknown head"} if include_unknown_head and backend.get("unknown_head_vector") is not None else None,
-        progress_callback=lambda **info: _publish_progress(
-            {
-                "task": args.task,
-                "stage": "inter",
-                "stage_label": "Custom embeddings: inter",
-                "dataset_key": info.get("dataset_key"),
-                "class_index": int(info.get("class_index", 0) or 0),
-                "class_position": int(info.get("class_position", 0) or 0),
-                "class_total": int(info.get("class_total", 0) or 0),
-                "sample_count": int(info.get("sample_count", 0) or 0),
-                "source_kind": info.get("source_kind"),
-                "batch_size": int(args.batch_size),
-            }
-        ),
-    )
-    path = save_class_similarity_cache("semantic_inter", inter_key, inter_rows)
-    print(f"Saved inter-class custom semantic cache: {path}")
+    if "inter" in selected_scopes:
+        _merge_job_state(stage="inter", stage_label="Custom embeddings: inter")
+        print("Computing custom semantic inter-class diversity...")
+        inter_rows = compute_semantic_inter_class_diversity(
+            Path(args.datadir),
+            inter_dataset,
+            use_train=_use_train(args),
+            max_images_per_class=args.max_images_per_class,
+            batch_size=args.batch_size,
+            backend=backend,
+            anchor_class_ids=_inter_anchor_ids(inter_dataset),
+            candidate_class_ids=list((_inter_candidate_ids(inter_dataset) or [])) + ([110] if include_unknown_head else []),
+            pairwise_target_samples=int(args.pairwise_target_samples),
+            pairwise_rng_seed=int(args.pairwise_rng_seed),
+            extra_class_embeddings={110: backend.get("unknown_head_vector")} if include_unknown_head and backend.get("unknown_head_vector") is not None else None,
+            extra_class_names={110: "unknown head"} if include_unknown_head and backend.get("unknown_head_vector") is not None else None,
+            progress_callback=lambda **info: _publish_progress(
+                {
+                    "task": args.task,
+                    "stage": "inter",
+                    "stage_label": "Custom embeddings: inter",
+                    "dataset_key": info.get("dataset_key"),
+                    "class_index": int(info.get("class_index", 0) or 0),
+                    "class_position": int(info.get("class_position", 0) or 0),
+                    "class_total": int(info.get("class_total", 0) or 0),
+                    "sample_count": int(info.get("sample_count", 0) or 0),
+                    "source_kind": info.get("source_kind"),
+                    "batch_size": int(args.batch_size),
+                }
+            ),
+        )
+        path = save_class_similarity_cache("semantic_inter", inter_key, inter_rows)
+        print(f"Saved inter-class custom semantic cache: {path}")
+    if "geometry" in selected_scopes:
+        _merge_job_state(stage="geometry", stage_label="Custom embeddings: geometry")
+        print("Computing custom penultimate neighborhood geometry...")
+        geometry_rows = compute_semantic_geometric_metrics(
+            Path(args.datadir),
+            args.dataset,
+            use_train=_use_train(args),
+            max_images_per_class=args.max_images_per_class,
+            batch_size=args.batch_size,
+            backend=backend,
+            density_k=int(SEMANTIC_GEOMETRY_DENSITY_K),
+            purity_ks=tuple(int(k) for k in SEMANTIC_GEOMETRY_PURITY_KS),
+            margin_k=int(SEMANTIC_GEOMETRY_MARGIN_K),
+            margin_anchor_samples_per_class=int(SEMANTIC_GEOMETRY_MARGIN_ANCHOR_SAMPLES_PER_CLASS),
+            margin_rng_seed=int(args.pairwise_rng_seed),
+            include_intrinsic_dimension=False,
+            progress_callback=lambda **info: _publish_progress(
+                {
+                    "task": args.task,
+                    "stage": "geometry",
+                    "stage_label": "Custom embeddings: geometry",
+                    "dataset_key": info.get("dataset_key"),
+                    "class_index": int(info.get("class_index", 0) or 0),
+                    "class_position": int(info.get("class_position", 0) or 0),
+                    "class_total": int(info.get("class_total", 0) or 0),
+                    "sample_count": int(info.get("sample_count", 0) or 0),
+                    "source_kind": info.get("source_kind"),
+                    "batch_size": int(args.batch_size),
+                }
+            ),
+        )
+        path = save_class_similarity_cache("semantic_geometry", geometry_key, geometry_rows)
+        print(f"Saved custom embedding geometry cache: {path}")
     _job_finish("completed")
 
 

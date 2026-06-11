@@ -6,7 +6,7 @@ import json
 import random
 from collections import defaultdict
 
-from experiments.known_layouts import resolve_known_classes_value
+from study.known_layouts import resolve_known_classes_value
 
 
 _DATASET_ALIASES = {
@@ -417,7 +417,7 @@ def build_configs(
                     known_classes = resolve_known_classes_value(dataset, known_spec)
                 else:
                     # Grouped tokens (e.g. 50_known/variant1) exist only for datasets that define them
-                    # in experiments.known_layouts; others are skipped here (no experiment row).
+                    # in study.known_layouts; others are skipped here (no experiment row).
                     known_classes = resolve_known_classes_value(dataset, known_spec)
                 if known_classes is None:
                     continue
@@ -729,3 +729,4 @@ def params_to_configs(params):
         ssl_freeze_backbone=ssl_freeze_backbone,
         openmix_max_grabcut=openmix_max_grabcut,
     )
+

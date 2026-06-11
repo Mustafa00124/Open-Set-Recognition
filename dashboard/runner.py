@@ -115,16 +115,7 @@ def build_cmd(config, project_root, progress_file=None):
         "--neg_integration", config.get("neg_integration", "kplus1"),
         "--contrastive_lambda", str(config.get("contrastive_lambda", 0.2)),
         "--contrastive_margin", str(config.get("contrastive_margin", 0.0)),
-        "--ssl_method", str(config.get("ssl_method", "none")),
-        "--ssl_epochs", str(config.get("ssl_epochs", 10)),
-        "--ssl_lr", str(config.get("ssl_lr", 1e-3)),
-        "--ssl_weight_decay", str(config.get("ssl_weight_decay", 1e-5)),
-        "--ssl_temperature", str(config.get("ssl_temperature", 0.2)),
-        "--ssl_mask_ratio", str(config.get("ssl_mask_ratio", 0.4)),
-        "--ssl_mask_block_size", str(config.get("ssl_mask_block_size", 4)),
     ]
-    if config.get("ssl_freeze_backbone", False):
-        cmd.append("--ssl_freeze_backbone")
     if config.get("save_results", True):
         if config.get("save_classifier"):
             cmd.append("--save_classifier")

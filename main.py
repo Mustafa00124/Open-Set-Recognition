@@ -1,4 +1,4 @@
-﻿"""
+"""
 Centralized Open Set Recognition (OSR).
 
 Train on a subset of classes (known_classes). Unknown = all other classes.
@@ -27,15 +27,14 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
-from dataloader import (
+from dataloading.dataloader import (
     get_osr_centralized_loaders,
     num_classes_total_for_dataset,
     num_eval_label_space_for_dataset,
 )
-from experiments.known_layouts import get_known_path_parts
-from geometric_analysis import collect_dino_embeddings, collect_embeddings, compute_metrics_dict
-from experiments.known_layouts import describe_class_name
-from models import (
+from study.known_layouts import get_known_path_parts
+from study.known_layouts import describe_class_name
+from models.models import (
     SimpleCNN,
     SimpleCNN2,
     SimpleCNN3,
@@ -48,16 +47,12 @@ from models import (
     ResNet34Custom,
     ResNet50Custom,
 )
-from algorithms import (
+from methods.algorithms import (
     train_osr_centralized,
     parse_negative_method,
-    ssl_pretrain_backbone,
 )
-from evaluation import copy_extended_eval_metrics_to_results_out, evaluate_centralized_osr
-try:
-    from Baselines.custom_negatives import generate_permutations
-except ImportError:
-    from custom_negatives import generate_permutations
+from eval.evaluation import copy_extended_eval_metrics_to_results_out, evaluate_centralized_osr
+from methods.augmentations.custom_negatives import generate_permutations
 
 
 # Short positive token -> internal name for get_transform (positive aug)
@@ -164,7 +159,7 @@ def parse_method(method_str):
         return "none", _normalize_positive_aug(s[2:].strip() or "ra")
     if s.startswith("positive_"):
         return "none", _normalize_positive_aug(s[len("positive_"):].strip() or "rand-augment")
-    # Both: b_<neg_types> â€” rest is negative types only; positive is always pos (RandAugment)
+    # Both: b_<neg_types> — rest is negative types only; positive is always pos (RandAugment)
     if s.startswith("b_"):
         rest = s[2:].strip()
         if rest:
@@ -186,7 +181,7 @@ def parse_method(method_str):
     return s, "none"
 
 
-def bank_active_augs_for_negative_method(method_str):
+def bank_active_augs_for_negative_method(method_str, dataset=None):
     """
     Return ordered bank aug indices for bank-backed n_* methods, else None.
     Eligible tokens: mixup/cutout/cutmix/shuffle (and pool4 subsets resolving to them).
@@ -194,11 +189,16 @@ def bank_active_augs_for_negative_method(method_str):
     neg_types = parse_negative_method(method_str) or []
     if not neg_types:
         return None
-    if not set(neg_types).issubset(set(_BANK_NEG_TYPE_TO_AUG_INDEX.keys())):
+    ds = str(dataset or "").lower()
+    if ds in {"mnist", "mnist-emnist", "emnist", "fashion-mnist"}:
+        index_map = {"mixup": 0, "shuffle": 1}
+    else:
+        index_map = _BANK_NEG_TYPE_TO_AUG_INDEX
+    if not set(neg_types).issubset(set(index_map.keys())):
         return None
     out = []
     for t in neg_types:
-        i = _BANK_NEG_TYPE_TO_AUG_INDEX[t]
+        i = index_map[t]
         if i not in out:
             out.append(i)
     return out if out else None
@@ -209,7 +209,7 @@ def get_augmentations_full(method_str):
     Return a list of full augmentation names used by this method (for JSON augmentations_full).
     E.g. 'n_cp_f' -> ['CutPaste', 'FGSM']; 'pos' -> ['RandAugment']; 'b_sh_fup' -> ['Shuffle', 'FGSM until positive', 'RandAugment'].
     """
-    from algorithms import parse_negative_method
+    from methods.algorithms import parse_negative_method
     neg_method, pos_aug = parse_method(method_str)
     full_list = []
     if neg_method and neg_method not in ("none", "openmix_og", "openmix_bank"):
@@ -222,9 +222,7 @@ def get_augmentations_full(method_str):
     if ms in ("openmix", "openmix_og", "openmix_bank", "negative", "openmix_bank_ra"):
         full_list.extend(["OpenMixup", "OpenCutout (GrabCut)", "OpenCutmix (GrabCut)"])
     if ms in ("openmix_bank", "negative", "openmix_bank_ra"):
-        full_list.append(
-            "Negative bank (precomputed: 6 aug slots OpenMix+MLS or legacy 3 OpenMix-only Ã— V versions; --openmix_bank_active_augs)"
-        )
+        full_list.append("Negative bank (precomputed aug slots; --openmix_bank_active_augs)")
     return full_list
 
 
@@ -267,7 +265,7 @@ def _hyperparam_path_parts(args, has_negatives, integration_mode):
 
 
 def _flat_method_folder_layout(result_dir):
-    """Main / HP ablation: one top-level method folder (openmix, neg1, â€¦); neg_integration is under hparams/."""
+    """Main / HP ablation: one top-level method folder (openmix, neg1, …); neg_integration is under hparams/."""
     rd = str(result_dir or "").replace("\\", "/").lower()
     return (
         "main_experiments" in rd
@@ -393,21 +391,29 @@ def _openmix_bank_path_stem(args):
     return f"{stem_ds}_fulltrain_gc{gc}_nv{nv}"
 
 
+def _openmix_bank_dataset_stem(args):
+    return _openmix_bank_path_stem(args).split("_fulltrain_gc", 1)[0]
+
+
+def _openmix_bank_root(args):
+    return Path(args.datadir) / "openmix_neg_banks" / _openmix_bank_dataset_stem(args)
+
+
 def _openmix_bank_paths(args):
     """Full 6-type bank (`_a6.pt`) vs legacy 3-type (`.pt`)."""
-    root = Path(args.datadir) / "openmix_neg_banks"
+    root = _openmix_bank_root(args)
     stem = _openmix_bank_path_stem(args)
-    return root / f"{stem}_a6.pt", root / f"{stem}.pt"
+    legacy_root = Path(args.datadir) / "openmix_neg_banks"
+    return root / f"{stem}_a6.pt", root / f"{stem}.pt", legacy_root / f"{stem}_a6.pt", legacy_root / f"{stem}.pt"
 
 
 def _resolve_openmix_bank_read_path(args):
     if getattr(args, "openmix_bank_path", None):
         return Path(args.openmix_bank_path)
-    p6, p3 = _openmix_bank_paths(args)
-    if p6.is_file():
-        return p6
-    if p3.is_file():
-        return p3
+    p6, p3, legacy_p6, legacy_p3 = _openmix_bank_paths(args)
+    for candidate in (p6, p3, legacy_p6, legacy_p3):
+        if candidate.is_file():
+            return candidate
     return p6
 
 
@@ -415,7 +421,7 @@ def _openmix_bank_write_path(args):
     """Where a rebuild saves: extended `_a6.pt` unless user set an explicit path."""
     if getattr(args, "openmix_bank_path", None):
         return Path(args.openmix_bank_path)
-    p6, _ = _openmix_bank_paths(args)
+    p6 = _openmix_bank_paths(args)[0]
     return p6
 
 
@@ -447,7 +453,7 @@ def get_args(argv=None):
     parser.add_argument('--openmix_max_grabcut', type=int, default=32,
                         help='Max images per batch to run GrabCut for OpenCutout/OpenCutmix (speed).')
     parser.add_argument('--openmix_bank_path', type=str, default=None,
-                        help='Path to precomputed negative bank (.pt). Default: .../openmix_neg_banks/<dataset>_fulltrain_gc*_nv*_a6.pt '
+                        help='Path to precomputed negative bank (.pt). Default: .../openmix_neg_banks/<dataset>/<dataset>_fulltrain_gc*_nv*_a6.pt '
                              '(one bank for all training images; batch indices are global train indices).')
     parser.add_argument('--openmix_bank_rebuild', action='store_true',
                         help='Rebuild OpenMix negative bank on disk even if --openmix_bank_path exists.')
@@ -468,7 +474,7 @@ def get_args(argv=None):
     parser.add_argument('--neg_iters', type=int, default=20, help='FGSM iterations (fixed-step FGSM)')
     parser.add_argument('--neg_iters_until_positive', type=int, default=100, help='Max FGSM steps for fgsm_until_positive (stop early when classified as source class)')
     parser.add_argument('--grid_size', type=int, default=2, help='Grid size for shuffle')
-    parser.add_argument('--permutation_path', type=str, default='permutations.pt', help='Path for shuffle permutations')
+    parser.add_argument('--permutation_path', type=str, default=str(Path(__file__).resolve().parent / 'data' / 'openmix_neg_banks' / 'permutations.pt'), help='Path for shuffle permutations')
     parser.add_argument('--no_kplus1', action='store_true',
                         help='For negative methods: use k heads and zero-logit loss for negatives (eval via max logit). Default: use k+1 heads and assign negatives to unknown class.')
     parser.add_argument('--neg_loss_lambda', type=float, default=1.0,
@@ -480,16 +486,14 @@ def get_args(argv=None):
     # Deprecated (ignored): dashboard / old grids may still pass these; OSR contrastive integration was removed.
     parser.add_argument('--contrastive_lambda', type=float, default=0.2, help=argparse.SUPPRESS)
     parser.add_argument('--contrastive_margin', type=float, default=0.0, help=argparse.SUPPRESS)
-    parser.add_argument('--ssl_method', type=str, default='none', choices=['none', 'jigsaw', 'masked_prediction', 'contrastive'],
-                        help='Optional SSL pretraining before supervised OSR training.')
-    parser.add_argument('--ssl_epochs', type=int, default=10, help='SSL pretraining epochs.')
-    parser.add_argument('--ssl_lr', type=float, default=1e-3, help='SSL pretraining learning rate.')
-    parser.add_argument('--ssl_weight_decay', type=float, default=1e-5, help='SSL pretraining weight decay.')
-    parser.add_argument('--ssl_temperature', type=float, default=0.2, help='Temperature for contrastive SSL.')
-    parser.add_argument('--ssl_mask_ratio', type=float, default=0.4, help='Mask ratio for masked prediction SSL.')
-    parser.add_argument('--ssl_mask_block_size', type=int, default=4, help='Block size for masked prediction SSL.')
-    parser.add_argument('--ssl_freeze_backbone', action='store_true',
-                        help='Freeze backbone after SSL pretraining and train only classifier in supervised stage.')
+    parser.add_argument('--ssl_method', type=str, default='none', help=argparse.SUPPRESS)
+    parser.add_argument('--ssl_epochs', type=int, default=10, help=argparse.SUPPRESS)
+    parser.add_argument('--ssl_lr', type=float, default=1e-3, help=argparse.SUPPRESS)
+    parser.add_argument('--ssl_weight_decay', type=float, default=1e-5, help=argparse.SUPPRESS)
+    parser.add_argument('--ssl_temperature', type=float, default=0.2, help=argparse.SUPPRESS)
+    parser.add_argument('--ssl_mask_ratio', type=float, default=0.4, help=argparse.SUPPRESS)
+    parser.add_argument('--ssl_mask_block_size', type=int, default=4, help=argparse.SUPPRESS)
+    parser.add_argument('--ssl_freeze_backbone', action='store_true', help=argparse.SUPPRESS)
 
     # Optimization
     parser.add_argument('--optimizer', type=str, default='adam', choices=['adam', 'adamw', 'sgd'])
@@ -678,7 +682,7 @@ def _hparam_tokens_apply_to_args(args, hparams_ordered):
 
 
 def _find_result_root_for_run_dir(project_root: Path, run_dir: Path):
-    from experiments.workspaces import iter_workspace_eval_roots
+    from study.workspaces import iter_workspace_eval_roots
 
     run_dir = run_dir.resolve()
     for rd in iter_workspace_eval_roots(project_root):
@@ -693,7 +697,7 @@ def _find_result_root_for_run_dir(project_root: Path, run_dir: Path):
 
 def _run_eval_only(args):
     """Load weights from run_dir, run evaluate_centralized_osr, save result_json and confusion matrix."""
-    from experiments.known_layouts import resolve_known_classes_value
+    from study.known_layouts import resolve_known_classes_value
 
     if not getattr(args, "run_dir", None):
         raise SystemExit("--run_dir is required with --eval_only")
@@ -846,7 +850,7 @@ def _run_eval_only(args):
 
     channels, size = (
         (3, 32) if args.dataset in ['svhn', 'cifar10', 'cifar100', 'cifar10-100', 'cifar10+cifar100']
-        else (3, 28) if args.dataset in ['mnist', 'mnist-emnist', 'fashion-mnist']
+        else (3, 28) if args.dataset in ['mnist', 'mnist-emnist', 'emnist', 'fashion-mnist']
         else (3, 32) if args.dataset == 'tiny-imagenet'
         else (3, 224)
     )
@@ -1008,7 +1012,7 @@ def main():
     full_method = args.method
     negative_method, positive_aug = parse_method(args.method)
     args.method = negative_method
-    bank_active_from_neg_method = bank_active_augs_for_negative_method(args.method)
+    bank_active_from_neg_method = bank_active_augs_for_negative_method(args.method, dataset=args.dataset)
     if bank_active_from_neg_method is not None:
         # For n_mixup/n_cutout/n_cutmix/n_shuffle/pool4 variants, train via precomputed bank sampling.
         args.method = "openmix_bank"
@@ -1114,7 +1118,7 @@ def main():
 
     channels, size = (
         (3, 32) if args.dataset in ['svhn', 'cifar10', 'cifar100', 'cifar10-100', 'cifar10+cifar100']
-        else (3, 28) if args.dataset in ['mnist', 'mnist-emnist', 'fashion-mnist']
+        else (3, 28) if args.dataset in ['mnist', 'mnist-emnist', 'emnist', 'fashion-mnist']
         else (3, 32) if args.dataset == 'tiny-imagenet'
         else (3, 224)
     )
@@ -1131,17 +1135,14 @@ def main():
     device = torch.device(args.device)
     # openmix_bank: one disk bank per (dataset, gc, nv) over **full** train set; batches index rows by **global** train index.
     if is_openmix_bank:
-        try:
-            from Baselines.openmix_train import (
-                parse_openmix_bank_active_augs,
-                precompute_openmix_negative_bank,
-            )
-        except ImportError:
-            from openmix_train import parse_openmix_bank_active_augs, precompute_openmix_negative_bank
+        from methods.openmix.openmix_train import (
+            parse_openmix_bank_active_augs,
+            precompute_openmix_negative_bank,
+        )
         read_path = _resolve_openmix_bank_read_path(args)
         write_path = _openmix_bank_write_path(args)
         # Bank built with deterministic transforms (positive_aug none) so tensors align with full-train order.
-        # Missing file -> precompute here; present -> load from read_path (same as `precompute_openmix_banks.py`).
+        # Missing file -> precompute here; present -> load from read_path (same as `python -m dataloading.precompute_openmix_banks`).
         if args.openmix_bank_rebuild or not read_path.is_file():
             _full_kc = list(range(num_classes_total_for_dataset(args.dataset)))
             det_loader, _, _ = get_osr_centralized_loaders(
@@ -1185,9 +1186,9 @@ def main():
         if bank_t.dim() != 6:
             raise SystemExit(f"OpenMix bank: expected 6D tensor [N,A,V,C,H,W]; got dim {bank_t.dim()} {tuple(bank_t.shape)}")
         n_aug = int(bank_t.size(1))
-        if n_aug not in (3, 6):
+        if n_aug < 1:
             raise SystemExit(
-                f"OpenMix bank: expected A=3 (legacy) or A=6 (full) on dim 1; got A={n_aug} shape {tuple(bank_t.shape)}"
+                f"OpenMix bank: expected at least one augmentation type on dim 1; got A={n_aug} shape {tuple(bank_t.shape)}"
             )
         got_v = int(payload["num_stochastic_versions"]) if "num_stochastic_versions" in payload else int(bank_t.size(2))
         if got_v != exp_v:
@@ -1197,6 +1198,12 @@ def main():
                 f"Use --openmix_bank_rebuild or match --openmix_bank_num_versions."
             )
         try:
+            if (
+                str(args.openmix_bank_active_augs).strip() == "0,1,2,3"
+                and str(args.dataset).lower() in {"mnist", "mnist-emnist", "emnist", "fashion-mnist"}
+                and n_aug == 5
+            ):
+                args.openmix_bank_active_augs = "0,1,2,3,4"
             active = parse_openmix_bank_active_augs(args.openmix_bank_active_augs, n_aug)
         except ValueError as e:
             raise SystemExit(f"openmix_bank_active_augs: {e}") from e
@@ -1224,8 +1231,8 @@ def main():
     )
 
     model = build_model(args, channels, size, out_dim)
-    ssl_history = ssl_pretrain_backbone(model, train_loader, args, device)
-    # OpenMix bank remains on CPU (see build_custom_openmix_batch_from_bank); do not move NÃ—AÃ—VÃ—CÃ—HÃ—W to CUDA.
+    ssl_history = []
+    # OpenMix bank remains on CPU (see build_custom_openmix_batch_from_bank); do not move N×A×V×C×H×W to CUDA.
 
     loss_history, loss_neg_history, val_history = train_osr_centralized(
         model, train_loader, args, device,
@@ -1260,7 +1267,7 @@ def main():
     save_results = not getattr(args, 'no_save_results', False)
     if save_results:
         # results / method / dataset / (Known_<classes> | N_known/variantX) / model / optimizer / epochs_<N> / hparams / ... / result_json | ...
-        # Main & HP ablation: single folder per method (openmix, neg1, â€¦); neg_integration_* lives under hparams/.
+        # Main & HP ablation: single folder per method (openmix, neg1, …); neg_integration_* lives under hparams/.
         # Negative / SSL ablation workspaces: keep path suffixes so k vs kk vs kplus1 do not collide.
         mode_suffix = {
             "kplus1": "_kplus1",
@@ -1459,62 +1466,17 @@ def main():
         except Exception as e:
             print(f"Warning: could not save loss/scores graph to {graph_path}: {e}")
 
-        try:
-            latent_out_dir = (
-                Path("latent_visualization")
-                / path_method
-                / args.dataset
-                / Path(*known_path_parts)
-                / f"{args.model}_{args.optimizer}_epochs_{args.epochs_classifier}_seed_{seed}"
-            ).resolve()
-            latent_out_dir.mkdir(parents=True, exist_ok=True)
-            geometric_out_dir = base_dir / "geometric"
-            geometric_out_dir.mkdir(parents=True, exist_ok=True)
-            feats, logits, types, display_labels = collect_embeddings(
-                model,
-                test_loader,
-                device,
-                known_classes,
-                include_synthetic=0,
-                neg_gen=None,
-                train_loader=None,
-                args=args,
-            )
-            dino_feats, dino_types, dino_labels = collect_dino_embeddings(
-                test_loader,
-                device,
-                args.dataset,
-                known_classes,
-            )
-            metrics_payload = compute_metrics_dict(
-                feats,
-                logits,
-                types,
-                display_labels,
-                model=model,
-                dino_feats=dino_feats,
-                dino_types=dino_types,
-                dino_labels=dino_labels,
-            )
-            metrics_path = latent_out_dir / "metrics.json"
-            with open(metrics_path, 'w', encoding='utf-8') as f:
-                json.dump(metrics_payload, f, indent=2)
-            geometric_metrics_path = geometric_out_dir / f"geometric_seed_{seed}.json"
-            with open(geometric_metrics_path, 'w', encoding='utf-8') as f:
-                json.dump(metrics_payload, f, indent=2)
-        except Exception as e:
-            print(f"Warning: could not save latent metrics JSON: {e}")
-
         if args.save_classifier:
             model_path = model_weights_dir / f"model_seed_{seed}.pt"
             torch.save(model.state_dict(), model_path)
-            print(f"Results saved to {base_dir} (JSON, confusion matrix, graphs, latent metrics, model: {model_path})")
+            print(f"Results saved to {base_dir} (JSON, confusion matrix, graphs, model: {model_path})")
         else:
-            print(f"Results saved to {base_dir} (JSON, confusion matrix, graphs, latent metrics)")
+            print(f"Results saved to {base_dir} (JSON, confusion matrix, graphs)")
     else:
         print("Results not saved (--no_save_results).")
 
 
 if __name__ == '__main__':
     main()
+
 

@@ -25,6 +25,31 @@ LATENT_PNG_JOBS_DIR = DASHBOARD_DIR / "latent_png_jobs"
 MB_FIXED_DATADIR = "./data"
 MB_FIXED_DEVICE = "cuda"
 MB_FIXED_NO_BLS_EVT = True
+MB_MODEL_GEOMETRY_SPACES = ("penultimate", "logits", "classifier", "circuit")
+MB_GEOMETRY_SPACE_LABELS = {
+    "penultimate": "Penultimate",
+    "logits": "Logits",
+    "classifier": "Classifier",
+    "circuit": "Circuit",
+    "dino": "DINO",
+    "dino_penultimate": "DINO / penultimate ratios",
+}
+
+
+def _geometry_metric_options_for_spaces(spaces: Iterable[str]) -> list[str]:
+    try:
+        from geometric import rerun as geometric_rerun
+
+        section_metrics = getattr(geometric_rerun, "SECTION_METRICS", {})
+    except Exception:
+        section_metrics = {}
+    out: list[str] = []
+    for space in spaces:
+        for metric_key in section_metrics.get(str(space), []):
+            metric_key = str(metric_key)
+            if metric_key and metric_key not in out:
+                out.append(metric_key)
+    return out
 
 # Latent PNG section: short markdown per reduction (Model Bank run detail).
 MB_LATENT_REDUCTION_HELP: dict[str, str] = {
@@ -69,8 +94,37 @@ def _render_mb_latent_png_preview(
             st_module.caption(f"No `{log_f.name}` yet.")
 
 
+def _render_mb_saved_run_graphs(st_module: Any, run: "ModelRun", seed: int) -> None:
+    """Show exact saved per-run graph PNGs for the selected checkpoint seed."""
+    artifacts = [
+        (
+            "Loss and scores",
+            run.base_dir / "graphs" / f"loss_and_scores_seed_{int(seed)}.png",
+        ),
+        (
+            "Confusion matrix",
+            run.base_dir / "confusion_matrix" / f"confusion_matrix_seed_{int(seed)}.png",
+        ),
+        (
+            "Known/Unknown AUROC matrix",
+            run.base_dir
+            / "known_unknown_auroc_matrix"
+            / f"known_unknown_auroc_matrix_seed_{int(seed)}.png",
+        ),
+    ]
+    found = [(title, path) for title, path in artifacts if path.is_file()]
+    if not found:
+        st_module.info("No saved run graph PNGs found for this seed yet.")
+        return
+    tabs = st_module.tabs([title for title, _path in found])
+    for tab, (title, path) in zip(tabs, found):
+        with tab:
+            st_module.caption(f"`{path}`")
+            st_module.image(str(path), use_container_width=True)
+
+
 try:
-    from experiments.workspaces import WORKSPACE_CONFIGS, normalize_result_dir
+    from study.workspaces import WORKSPACE_CONFIGS, normalize_result_dir
 except ImportError:
     normalize_result_dir = lambda p: str(p or "").strip() or ""
 
@@ -313,7 +367,7 @@ def format_wall_train_summary(walls: list[float]) -> str:
     return f"{m:.1f} ± {sd:.1f} s (n={len(walls)})"
 
 try:
-    from result_reader import metric_value_from_result_json
+    from dashboard.services.results.metrics import metric_value_from_result_json
 except ImportError:
     metric_value_from_result_json = None
 
@@ -328,15 +382,15 @@ def _import_latent_metrics_geometry_builders(
     Return (geometry_metrics_wide_frame, classifier_geometry_wide_frame, error).
 
     Uses import + reload when helpers are missing so Streamlit reruns pick up an updated
-    geometric_analysis.py (otherwise sys.modules keeps a stale module and
-    ``from geometric_analysis import classifier_geometry_wide_frame`` fails).
+    geometric.analysis (otherwise sys.modules keeps a stale module and
+    ``from geometric.analysis import classifier_geometry_wide_frame`` fails).
     """
     if project_root is not None:
         root = str(project_root.resolve())
         if root not in sys.path:
             sys.path.insert(0, root)
     try:
-        import geometric_analysis as lmu
+        from geometric import analysis as lmu
     except ImportError as e:
         return None, None, str(e)
     if not (
@@ -351,7 +405,7 @@ def _import_latent_metrics_geometry_builders(
     _cgf = getattr(lmu, "classifier_geometry_wide_frame", None)
     if _ggf is None or _cgf is None:
         return None, None, (
-            "geometric_analysis missing geometry_metrics_wide_frame or classifier_geometry_wide_frame "
+            "geometric.analysis missing geometry_metrics_wide_frame or classifier_geometry_wide_frame "
             f"(module: {getattr(lmu, '__file__', '?')})"
         )
     return _ggf, _cgf, None
@@ -365,7 +419,7 @@ if _ggf_init is not None:
 
 def _lazy_import_geometry_builders(project_root: Path) -> tuple[Any, Any, Optional[str]]:
     """
-    Build geometry DataFrames only if geometric_analysis imports. Ensures project root is on sys.path
+    Build geometry DataFrames only if geometric.analysis imports. Ensures project root is on sys.path
     first (module-level import of model_bank can run before pages add PROJECT_ROOT, leaving globals None).
     """
     return _import_latent_metrics_geometry_builders(project_root)
@@ -549,8 +603,8 @@ def grid_size_from_hparams(hparams: tuple[str, ...]) -> int:
 
 def known_classes_csv_for_latent(run: ModelRun, seed: int) -> Optional[str]:
     """
-    Comma-separated class indices for latent_visualization.py --known_classes.
-    Prefer result_json (ground truth); else experiments.known_layouts for grouped presets.
+    Comma-separated class indices for `python -m geometric.utils.latent_visualization --known_classes`.
+    Prefer result_json (ground truth); else study.known_layouts for grouped presets.
     """
     js = run.base_dir / "result_json" / f"results_seed_{int(seed)}.json"
     if js.is_file():
@@ -563,7 +617,7 @@ def known_classes_csv_for_latent(run: ModelRun, seed: int) -> Optional[str]:
         except Exception:
             pass
     try:
-        from experiments.known_layouts import resolve_known_classes_value
+        from study.known_layouts import resolve_known_classes_value
     except ImportError:
         resolve_known_classes_value = None
     if resolve_known_classes_value is not None:
@@ -576,7 +630,7 @@ def known_classes_csv_for_latent(run: ModelRun, seed: int) -> Optional[str]:
 def resolve_latent_visualization_run_dir(project_root: Path, run: ModelRun, seed: int) -> Optional[Path]:
     """
     Directory under latent_visualization/.../<run_id>/ for this run (first existing candidate).
-    Same candidates as metrics.json resolution.
+    Same candidates as latent PNG output resolution.
     """
     kf_parts = tuple(p for p in str(run.known_folder).replace("\\", "/").split("/") if p)
     if not kf_parts:
@@ -592,20 +646,10 @@ def resolve_latent_visualization_run_dir(project_root: Path, run: ModelRun, seed
 def latent_metrics_json_path(project_root: Path, run: ModelRun, seed: int) -> Optional[Path]:
     """
     Path to geometric/<seed>.json for this run + seed, if it exists.
-    Falls back to latent_visualization/.../metrics.json for older runs.
     """
     geometric_path = run.base_dir / "geometric" / f"geometric_seed_{int(seed)}.json"
     if geometric_path.is_file():
         return geometric_path
-    kf_parts = tuple(p for p in str(run.known_folder).replace("\\", "/").split("/") if p)
-    if not kf_parts:
-        return None
-    run_id = f"{run.model}_{run.optimizer}_epochs_{run.epochs}_seed_{int(seed)}"
-    for pm in (run.path_method, f"{run.path_method}_kplus1"):
-        base = project_root / "latent_visualization" / pm / run.dataset / Path(*kf_parts) / run_id
-        p = base / "metrics.json"
-        if p.is_file():
-            return p
     return None
 
 
@@ -904,9 +948,12 @@ def build_geometry_metrics_cli(
     datadir: str,
     device: str,
     grid_size: int,
+    spaces: Iterable[str] | None = None,
+    metric_keys: Iterable[str] | None = None,
 ) -> tuple[list[str], Optional[str]]:
     """
-    latent_visualization.py --metrics_only: loads checkpoint, runs test embeddings, writes metrics.json.
+    geometric.rerun: loads checkpoint, runs learned-representation/circuit metrics,
+    writes per-run geometric JSON. Data/DINO diversity metrics are handled on the Data page.
     Returns (argv, error_message).
     """
     import sys
@@ -919,35 +966,22 @@ def build_geometry_metrics_cli(
         )
     cmd = [
         sys.executable,
-        str(project_root / "latent_visualization.py"),
-        "--metrics_only",
-        "--reduction",
-        "pca",
-        "--result_dir",
-        run.result_dir,
-        "--method",
-        run.path_method,
-        "--dataset",
-        run.dataset,
-        "--known_classes",
-        kc,
-        "--model",
-        run.model,
-        "--optimizer",
-        run.optimizer,
-        "--epochs_classifier",
-        str(run.epochs),
-        "--init_seed",
+        "-m",
+        "geometric.rerun",
+        "--run_dir",
+        str(run.base_dir),
+        "--seed",
         str(int(seed)),
         "--datadir",
         datadir,
         "--device",
         device,
-        "--grid_size",
-        str(int(grid_size)),
-        "--include_synthetic",
-        "0",
+        "--spaces",
+        *(list(spaces or MB_MODEL_GEOMETRY_SPACES)),
     ]
+    for metric_key in metric_keys or []:
+        if str(metric_key).strip():
+            cmd.extend(["--metric", str(metric_key).strip()])
     return cmd, None
 
 
@@ -996,7 +1030,7 @@ def build_latent_png_cli(
     max_per_class_pct: Optional[float],
     plot_space: str,
 ) -> tuple[list[str], Optional[str]]:
-    """Full latent_visualization.py run: PNG + metrics.json (not --metrics_only)."""
+    """Full latent visualization run for PNG output."""
     import sys
 
     kc = known_classes_csv_for_latent(run, seed)
@@ -1007,7 +1041,8 @@ def build_latent_png_cli(
     g = grid_size_from_hparams(run.hparams_ordered)
     cmd: list[str] = [
         sys.executable,
-        str(project_root / "latent_visualization.py"),
+        "-m",
+        "geometric.utils.latent_visualization",
         "--reduction",
         reduction.lower().strip(),
         "--result_dir",
@@ -1256,6 +1291,10 @@ def render_run_detail(
     else:
         st.info("No **result_json** metrics yet. Run **OSR evaluation** below after a job finishes.")
 
+    st.markdown("### Saved run graphs")
+    st.caption("Exact saved PNGs for the selected seed. Averaged comparison graphs live on the Results page.")
+    _render_mb_saved_run_graphs(st, run, shared_seed)
+
     _render_mb_job_mini_card(st, _rid, "eval", "Evaluation job")
     st.caption("**main.py --eval_only** → `result_json` + confusion outputs.")
     if st.button("Run evaluation (background)", type="primary", key=f"mb_eval_run_{_rid}"):
@@ -1271,14 +1310,16 @@ def render_run_detail(
     # --- Geometric metrics ---
     _h_geo, _r_geo = st.columns([5, 1])
     with _h_geo:
-        st.markdown("### Geometric metrics")
+        st.markdown("### Learned representation geometry")
     with _r_geo:
         if st.button("Refresh", key=f"mb_refresh_geom_{_rid}", help="Reload geometry tables from disk"):
             st.rerun()
 
     st.caption(
-        "From **latent_visualization/.../metrics.json**. "
-        f"grid_size **{_gfix}** (from hparams). Geometry cache: "
+        "Metrics here are computed on trained OSR representations, logits, and classifier weights. "
+        "Input-data geometry metrics live on the Data page. "
+        "From each run's **geometric/geometric_seed_<seed>.json**. "
+        "Geometry cache: "
         + " · ".join(
             f"seed {_s}: **cached**" if latent_metrics_json_path(project_root, run, _s) else f"seed {_s}: **missing**"
             for _s in run.seeds
@@ -1297,13 +1338,11 @@ def render_run_detail(
         geo_by_seed = load_geometry_metrics_by_seed(project_root, run)
         if not any(v is not None for v in geo_by_seed.values()):
             st.info(
-                "No **metrics.json** for this run yet. Use **Run geometric metrics** below, or train with latent metrics."
+                "No geometric JSON for this run yet. Use **Run learned representation geometry** below."
             )
         else:
             df_pen = _ggf(geo_by_seed, "penultimate")
             df_log = _ggf(geo_by_seed, "logits")
-            df_dino = _ggf(geo_by_seed, "dino")
-            df_dino_pen = _ggf(geo_by_seed, "dino_penultimate")
             df_cls = _cgf(geo_by_seed)
             st.markdown("#### Penultimate latent geometry")
             if df_pen is not None and not df_pen.empty:
@@ -1315,16 +1354,6 @@ def render_run_detail(
                 st.dataframe(df_log, use_container_width=True, hide_index=True)
             else:
                 st.caption("No logits metrics in saved file(s).")
-            st.markdown("#### DINO geometry")
-            if df_dino is not None and not df_dino.empty:
-                st.dataframe(df_dino, use_container_width=True, hide_index=True)
-            else:
-                st.caption("No DINO metrics in saved file(s).")
-            st.markdown("#### DINO / Penultimate ratios")
-            if df_dino_pen is not None and not df_dino_pen.empty:
-                st.dataframe(df_dino_pen, use_container_width=True, hide_index=True)
-            else:
-                st.caption("No DINO/Penultimate ratios in saved file(s).")
             st.markdown("#### Classifier geometry (weight space)")
             if df_cls is not None and not df_cls.empty:
                 st.dataframe(df_cls, use_container_width=True, hide_index=True)
@@ -1335,18 +1364,48 @@ def render_run_detail(
         if pd is None:
             _missing.append("pandas (install with `pip install pandas` or use the same env as Streamlit)")
         if _ggf is None or _cgf is None:
-            _missing.append("geometric_analysis (needs project root on PYTHONPATH and working torch/numpy/sklearn)")
+            _missing.append("geometric.analysis (needs project root on PYTHONPATH and working torch/numpy/sklearn)")
         _detail = f" Import error: `{_geom_imp_err}`" if _geom_imp_err else ""
         st.warning(
-            "Could not build the geometry **tables** in the dashboard (background jobs can still write **metrics.json**). "
+            "Could not build the geometry **tables** in the dashboard (background jobs can still write geometric JSON). "
             + " ".join(_missing)
             + _detail
         )
 
     _render_mb_job_mini_card(st, _rid, "geom", "Geometric job")
-    st.caption("**latent_visualization.py --metrics_only** → `metrics.json`")
+    st.caption("**python -m geometric.rerun** -> `geometric/geometric_seed_<seed>.json`")
+    _space_options = list(MB_MODEL_GEOMETRY_SPACES) + ["dino", "dino_penultimate"]
+    _selected_geo_spaces = st.multiselect(
+        "Geometric spaces",
+        options=_space_options,
+        default=list(MB_MODEL_GEOMETRY_SPACES),
+        key=f"mb_geom_spaces_{_rid}",
+        format_func=lambda x: MB_GEOMETRY_SPACE_LABELS.get(str(x), str(x)),
+    )
+    if not _selected_geo_spaces:
+        _selected_geo_spaces = list(MB_MODEL_GEOMETRY_SPACES)
+    _metric_options = _geometry_metric_options_for_spaces(_selected_geo_spaces)
+    _selected_geo_metrics = st.multiselect(
+        "Metric keys",
+        options=_metric_options,
+        default=[],
+        key=f"mb_geom_metric_keys_{_rid}",
+        help="Leave empty to recompute every learned-representation metric in the selected spaces.",
+    )
+    geom_cli, geom_err = build_geometry_metrics_cli(
+        project_root,
+        run,
+        shared_seed,
+        MB_FIXED_DATADIR,
+        MB_FIXED_DEVICE,
+        _gfix,
+        spaces=_selected_geo_spaces,
+        metric_keys=_selected_geo_metrics,
+    )
+    if geom_err:
+        st.warning(geom_err)
     if st.button(
-        "Run geometric metrics (background)",
+        "Run learned representation geometry (background)",
         type="primary",
         key=f"mb_geom_run_{_rid}",
         disabled=not bool(geom_cli),
@@ -1533,11 +1592,14 @@ def render_run_detail(
     _render_mb_job_mini_card(st, _rid, "latent_png", "Latent PNG job")
 
 
-def render_model_bank(project_root: Path) -> None:
+def render_model_bank(project_root: Path, *, show_title: bool = True) -> None:
     """Streamlit body: nested tabs dataset → method → architecture, then all cards in a 4-column grid."""
     import streamlit as st
 
-    st.title("Model bank")
+    if show_title:
+        st.title("Model bank")
+    else:
+        st.subheader("Model Bank")
     st.caption(
         "Use **tabs**: dataset → method (result folder) → architecture (model). "
         "All runs for that triple are listed below the tabs. **Open** a card for metrics, PNG latent plots, and compute actions."
@@ -1631,3 +1693,4 @@ def render_model_bank(project_root: Path) -> None:
                                 f"{ds}|{met}|{arch}".encode("utf-8")
                             ).hexdigest()[:16]
                             _render_run_cards_grid(matched, f"mb_{leaf_key}", wall_lookup)
+

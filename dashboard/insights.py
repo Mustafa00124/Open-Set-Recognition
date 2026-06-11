@@ -2462,7 +2462,7 @@ def render_geometric_relationships(df_geo: pd.DataFrame):
     """Geometry-to-target relationship analysis for latent metrics paired with saved result targets."""
     st.caption(
         "Geometric relationships link saved latent-space metrics to saved result targets under the current sidebar filters. "
-        "Recompute latent runs if older `metrics.json` files are missing the newer centroid metrics."
+        "Recompute geometric runs if saved geometric JSON files are missing the newer centroid metrics."
     )
     if df_geo.empty:
         st.caption("No latent runs with paired geometry metrics and result targets were found under current filters.")

@@ -43,7 +43,7 @@ def canonical_epoch_for_dataset(dataset: str) -> int:
     d = str(dataset).strip()
     if d in ("cifar10", "cifar10-100"):
         return 100
-    if d in ("mnist", "mnist-emnist", "fashion-mnist", "svhn"):
+    if d in ("mnist", "mnist-emnist", "emnist", "fashion-mnist", "svhn"):
         return 20
     if d == "cifar100":
         return 100

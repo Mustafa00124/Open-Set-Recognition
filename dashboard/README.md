@@ -13,7 +13,7 @@ Run OSR experiments with an **Experiment → Sweep → Queue** hierarchy.
 From the project root:
 
 ```bash
-streamlit run dashboard/home.py
+streamlit run dashboard/Home.py
 ```
 
 Install Streamlit if needed: `pip install streamlit` (see `dashboard/requirements.txt`).
