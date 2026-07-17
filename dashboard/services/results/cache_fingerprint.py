@@ -123,10 +123,13 @@ def register_cache_entry(
     workspace_key: str = "main_experiments",
     dataset_scope: str = "custom",
     index_path: Path = CACHE_INDEX_PATH,
+    source_fingerprint_payload: dict[str, Any] | None = None,
+    store_source_records: bool = True,
+    store_source_paths: bool = True,
 ) -> dict[str, Any]:
     cache_path = Path(cache_path)
     source_paths = [str(Path(p).resolve()) for p in source_paths if p]
-    fp = source_fingerprint(source_paths)
+    fp = source_fingerprint_payload or source_fingerprint(source_paths)
     params = _json_safe(parameters or {})
     entry_id = cache_entry_id(kind, cache_path, params)
     entry = {
@@ -136,9 +139,9 @@ def register_cache_entry(
         "dataset_scope": dataset_scope,
         "cache_path": str(cache_path.resolve()),
         "parameters": params,
-        "source_paths": source_paths,
+        "source_paths": source_paths if store_source_paths else [],
         "source_fingerprint": fp["hash"],
-        "source_records": fp["records"],
+        "source_records": fp["records"] if store_source_records else [],
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
     index = load_cache_index(index_path)
@@ -149,7 +152,10 @@ def register_cache_entry(
 
 def classify_cache_entry(entry: dict[str, Any]) -> dict[str, Any]:
     source_paths = entry.get("source_paths") or []
-    current = source_fingerprint(source_paths)
+    if source_paths:
+        current = source_fingerprint(source_paths)
+    else:
+        current = {"hash": entry.get("source_fingerprint"), "records": []}
     cache_path = Path(str(entry.get("cache_path") or ""))
     cache_exists = cache_path.is_file()
     recorded = entry.get("source_fingerprint")

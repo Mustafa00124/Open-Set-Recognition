@@ -23,6 +23,23 @@ def _clamp_form_selection_list(form_key, options, legacy_prefix):
     st.session_state[form_key] = filtered if filtered else list(opts)
 
 
+def _clamp_form_single_selection(form_key, options, legacy_prefix=None):
+    opts = list(options)
+    if not opts:
+        return None
+    cur = st.session_state.get(form_key)
+    if isinstance(cur, list):
+        cur = cur[0] if cur else None
+    if cur not in opts and legacy_prefix:
+        legacy_selected = [o for o in opts if st.session_state.get(f"{legacy_prefix}{o}", False)]
+        cur = legacy_selected[0] if legacy_selected else None
+    if cur not in opts:
+        cur = opts[0]
+    if st.session_state.get(form_key) != cur:
+        st.session_state[form_key] = cur
+    return cur
+
+
 def _sync_pills_form_to_legacy_pickers(snapshots):
     for form_key, legacy_prefix, all_options in snapshots:
         raw = st.session_state.get(form_key)
@@ -31,6 +48,14 @@ def _sync_pills_form_to_legacy_pickers(snapshots):
         sel = raw if isinstance(raw, list) else ([raw] if raw is not None else [])
         for opt in all_options:
             st.session_state[f"{legacy_prefix}{opt}"] = any(opt == x for x in sel)
+
+
+def _sync_single_form_to_legacy_picker(form_key, legacy_prefix, all_options):
+    selected = st.session_state.get(form_key)
+    if isinstance(selected, list):
+        selected = selected[0] if selected else None
+    for opt in all_options:
+        st.session_state[f"{legacy_prefix}{opt}"] = opt == selected
 
 
 def _filter_checkbox_grid(options, key_prefix, labels=None, cols=4):
@@ -62,37 +87,59 @@ def _pills_multi_row(label, options, form_key, legacy_prefix, labels_map=None):
     )
 
 
+def _pills_single_row(label, options, form_key, legacy_prefix, labels_map=None):
+    labels_map = labels_map or {}
+    opts = list(options)
+    if not opts:
+        return None
+    _clamp_form_single_selection(form_key, opts, legacy_prefix)
+    selected = st.pills(
+        label,
+        options=opts,
+        selection_mode="single",
+        key=form_key,
+        format_func=lambda x: labels_map.get(x, str(x)),
+    )
+    if selected not in opts:
+        selected = st.session_state.get(form_key)
+    return selected if selected in opts else opts[0]
+
+
 def _render_sidebar_filters(df):
     with st.sidebar:
         st.markdown("### Filters")
         st.caption("Use the arrow above to collapse this panel.")
-        dataset_opts = sorted(set(LARGE_DATASETS_FIXED) | set(df["dataset"].dropna().unique().tolist()))
-        pool_opts = sorted(df["pool_base"].dropna().unique().tolist(), key=lambda v: _dim_sort_key("pool_base", v))
+        dataset_present = set(df["dataset"].dropna().astype(str).unique().tolist())
+        dataset_opts = [d for d in LARGE_DATASETS_FIXED if d in dataset_present]
+        dataset_opts.extend(sorted(dataset_present - set(dataset_opts), key=lambda v: _dim_sort_key("dataset", v)))
+        selected_dataset = _clamp_form_single_selection("res_large_form_dataset", dataset_opts, "res_large_dataset_")
+        scoped_df = df[df["dataset"].astype(str) == str(selected_dataset)].copy() if selected_dataset else df.iloc[0:0].copy()
+
+        pool_opts = sorted(scoped_df["pool_base"].dropna().unique().tolist(), key=lambda v: _dim_sort_key("pool_base", v))
         pool_variant_opts = sorted(
-            df["pool_variant"].dropna().unique().tolist(),
+            scoped_df["pool_variant"].dropna().unique().tolist(),
             key=lambda v: _dim_sort_key("pool_variant", v),
         )
         method_opts = sorted(
-            df["method_display"].dropna().unique().tolist(),
+            scoped_df["method_display"].dropna().unique().tolist(),
             key=lambda v: _dim_sort_key("method_display", v),
         )
         model_opts = sorted(
-            df["model_display"].dropna().unique().tolist(),
+            scoped_df["model_display"].dropna().unique().tolist(),
             key=lambda v: _dim_sort_key("model_display", v),
         )
-        opt_opts = sorted(df["optimizer"].dropna().unique().tolist())
-        epoch_opts = sorted({_safe_int(v) for v in df["epochs"].dropna().tolist() if _safe_int(v) is not None})
-        bs_opts = sorted({_safe_int(v) for v in df["batch_size"].dropna().tolist() if _safe_int(v) is not None})
-        lr_opts = sorted({_safe_float(v) for v in df["cd_lr"].dropna().tolist() if _safe_float(v) is not None})
-        wd_opts = sorted({_safe_float(v) for v in df["weight_decay"].dropna().tolist() if _safe_float(v) is not None})
-        mom_opts = sorted({_safe_float(v) for v in df["momentum"].dropna().tolist() if _safe_float(v) is not None})
+        opt_opts = sorted(scoped_df["optimizer"].dropna().unique().tolist())
+        epoch_opts = sorted({_safe_int(v) for v in scoped_df["epochs"].dropna().tolist() if _safe_int(v) is not None})
+        bs_opts = sorted({_safe_int(v) for v in scoped_df["batch_size"].dropna().tolist() if _safe_int(v) is not None})
+        lr_opts = sorted({_safe_float(v) for v in scoped_df["cd_lr"].dropna().tolist() if _safe_float(v) is not None})
+        wd_opts = sorted({_safe_float(v) for v in scoped_df["weight_decay"].dropna().tolist() if _safe_float(v) is not None})
+        mom_opts = sorted({_safe_float(v) for v in scoped_df["momentum"].dropna().tolist() if _safe_float(v) is not None})
         mom_sidebar_opts = list(mom_opts)
-        if df["momentum"].isna().any():
+        if scoped_df["momentum"].isna().any():
             mom_sidebar_opts.append("NA")
 
         for _opts, _pfx in (
             (method_opts, "res_large_method_"),
-            (dataset_opts, "res_large_dataset_"),
             (pool_opts, "res_large_pool_"),
             (pool_variant_opts, "res_large_pool_variant_"),
             (model_opts, "res_large_model_"),
@@ -121,10 +168,15 @@ def _render_sidebar_filters(df):
 
             ds_labels = {d: DATASET_DISPLAY_NAMES.get(d, d) for d in dataset_opts}
             if _HAS_ST_PILLS:
-                _pills_multi_row("Dataset", dataset_opts, "res_large_form_datasets", "res_large_dataset_", ds_labels)
+                selected_dataset = _pills_single_row("Dataset", dataset_opts, "res_large_form_dataset", "res_large_dataset_", ds_labels)
             else:
-                st.write("**Dataset**")
-                _filter_checkbox_grid(dataset_opts, "res_large_dataset_", labels=ds_labels, cols=max(1, len(dataset_opts)))
+                selected_dataset = st.radio(
+                    "Dataset",
+                    options=dataset_opts,
+                    horizontal=True,
+                    key="res_large_form_dataset",
+                    format_func=lambda x: ds_labels.get(x, str(x)),
+                )
 
             pool_labels = {p: str(p) for p in pool_opts}
             if _HAS_ST_PILLS:
@@ -198,10 +250,10 @@ def _render_sidebar_filters(df):
             submitted = st.form_submit_button("Apply filters", type="primary", use_container_width=True)
 
     if submitted and _HAS_ST_PILLS:
+        _sync_single_form_to_legacy_picker("res_large_form_dataset", "res_large_dataset_", dataset_opts)
         _sync_pills_form_to_legacy_pickers(
             [
                 ("res_large_form_methods", "res_large_method_", method_opts),
-                ("res_large_form_datasets", "res_large_dataset_", dataset_opts),
                 ("res_large_form_pools", "res_large_pool_", pool_opts),
                 ("res_large_form_pool_variants", "res_large_pool_variant_", pool_variant_opts),
                 ("res_large_form_models", "res_large_model_", model_opts),
@@ -214,8 +266,10 @@ def _render_sidebar_filters(df):
                 ("res_large_form_mom", "res_large_mom_", mom_sidebar_opts),
             ]
         )
+    elif submitted:
+        _sync_single_form_to_legacy_picker("res_large_form_dataset", "res_large_dataset_", dataset_opts)
 
-    selected_datasets = [d for d in dataset_opts if st.session_state.get(f"res_large_dataset_{d}", True)]
+    selected_dataset = _clamp_form_single_selection("res_large_form_dataset", dataset_opts, "res_large_dataset_")
     selected_pools = [p for p in pool_opts if st.session_state.get(f"res_large_pool_{p}", True)]
     selected_pool_variants = [pv for pv in pool_variant_opts if st.session_state.get(f"res_large_pool_variant_{pv}", True)]
     selected_methods = [m for m in method_opts if st.session_state.get(f"res_large_method_{m}", True)]
@@ -232,7 +286,7 @@ def _render_sidebar_filters(df):
     if "NA" in selected_mom:
         mom_mask = mom_mask | df["momentum"].isna()
     mask = (
-        df["dataset"].isin(selected_datasets)
+        (df["dataset"].astype(str) == str(selected_dataset))
         & df["pool_base"].isin(selected_pools)
         & df["pool_variant"].isin(selected_pool_variants)
         & df["method_display"].isin(selected_methods)

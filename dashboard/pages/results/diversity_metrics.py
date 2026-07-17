@@ -165,7 +165,7 @@ def _dino_cifar10_within_metric_lookup(metric_key):
             cached = load_class_similarity_cache("semantic_geometry", key)
             if cached is not None:
                 return _class_metric_lookup_from_rows((cached.get("class_rows") or []), metric_key)
-        cache_dir = CUSTOM_DIVERSITY_RESULT_ROOT / "class_similarity_cache" / "dino" / "semantic_geometry"
+        cache_dir = CLASS_SIMILARITY_CACHE_ROOT / "dino" / "semantic_geometry"
         for path in sorted(cache_dir.glob("*.json")) if cache_dir.is_dir() else []:
             try:
                 payload = json.loads(path.read_text(encoding="utf-8"))
@@ -187,7 +187,7 @@ def _dino_cifar10_within_metric_lookup(metric_key):
         cached = load_class_similarity_cache("semantic_within", key)
         if cached is not None:
             return _class_metric_lookup_from_rows(cached, metric_key)
-    cache_dir = CUSTOM_DIVERSITY_RESULT_ROOT / "class_similarity_cache" / "dino" / "semantic_within"
+    cache_dir = CLASS_SIMILARITY_CACHE_ROOT / "dino" / "semantic_within"
     for path in sorted(cache_dir.glob("*.json")) if cache_dir.is_dir() else []:
         try:
             rows = json.loads(path.read_text(encoding="utf-8"))

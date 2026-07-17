@@ -6,7 +6,7 @@ import pandas as pd
 import numpy as np
 
 SMALL_DATASETS_FIXED = []
-LARGE_DATASETS_FIXED = ["cifar10-100", "mnist-emnist"]
+LARGE_DATASETS_FIXED = ["cifar10-100", "mnist-emnist", "imagenet"]
 ALL_DATASETS_FIXED = SMALL_DATASETS_FIXED + LARGE_DATASETS_FIXED
 DATASET_DISPLAY_NAMES = {
     "mnist": "MNIST",
@@ -17,6 +17,7 @@ DATASET_DISPLAY_NAMES = {
     "cifar100": "CIF100",
     "svhn": "SVHN",
     "tiny-imagenet": "TinyIm",
+    "imagenet": "ImageNet-64",
 }
 
 METHOD_DISPLAY_ORDER = ["Basic", "Positive", "Negative", "Combined"]
@@ -26,6 +27,11 @@ MODEL_DISPLAY_ORDER = [
     "SimpleCNN3",
     "SimpleCNN4",
     "SimpleCNN5",
+    "SimpleCNNImageNet",
+    "SimpleCNN2ImageNet",
+    "SimpleCNN3ImageNet",
+    "SimpleCNN4ImageNet",
+    "SimpleCNN5ImageNet",
     "VGG11BN",
     "VGG13BN",
     "VGG16BN",
@@ -48,6 +54,8 @@ def canonical_epoch_for_dataset(dataset: str) -> int:
     if d == "cifar100":
         return 100
     if d == "tiny-imagenet":
+        return 100
+    if d == "imagenet":
         return 100
     return 100
 

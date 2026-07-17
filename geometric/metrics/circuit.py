@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from geometric import analysis as _geometry
+from geometric import learned_metrics as _geometry
 
 
 def circuit_analysis_metrics(model=None, **kwargs):

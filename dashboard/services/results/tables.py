@@ -45,13 +45,15 @@ def flatten_column_label(column) -> str:
     return str(column)
 
 
-def dataframe_to_latex_table(df, *, caption=None, label=None, align=None):
+def dataframe_to_latex_table(df, *, caption=None, label=None, align=None, bold_cells=None):
     """
     Convert a display DataFrame into a copyable LaTeX table.
 
     The function uses the already-rendered DataFrame values, so it works for
     normal tables, summary tables, grouped MultiIndex columns, and diagnostic
-    tables without needing metric-specific knowledge.
+    tables without needing metric-specific knowledge. ``bold_cells`` is an
+    optional set of ``(row_index, column_index)`` display positions that should
+    be wrapped in ``\\textbf{...}``, typically copied from a pandas Styler.
     """
     if df is None or df.empty:
         return ""
@@ -74,11 +76,15 @@ def dataframe_to_latex_table(df, *, caption=None, label=None, align=None):
             r"\hline",
         ]
     )
-    for _, row in display_df.iterrows():
+    bold_cells = set(bold_cells or [])
+    for row_pos, (_idx, row) in enumerate(display_df.iterrows()):
         cells = []
-        for col in display_df.columns:
+        for col_pos, col in enumerate(display_df.columns):
             value = row[col]
-            cells.append("-" if value is None else latex_escape(value))
+            cell = "-" if value is None else latex_escape(value)
+            if (row_pos, col_pos) in bold_cells and cell != "-":
+                cell = f"\\textbf{{{cell}}}"
+            cells.append(cell)
         lines.append(" & ".join(cells) + r" \\")
     lines.extend([r"\hline", r"\end{tabular}", r"\end{table}"])
     return "\n".join(lines)

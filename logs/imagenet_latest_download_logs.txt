@@ -1,0 +1,6 @@
+main_log=H:\OpenSetRecognition_By_Siddiqui\logs\imagenet_full_download_20260627_201438.log
+status_log=H:\OpenSetRecognition_By_Siddiqui\logs\imagenet_full_download_status_20260627_201438.log
+error_log=H:\OpenSetRecognition_By_Siddiqui\logs\imagenet_full_download_error_20260627_201438.log
+target_dir=F:\imagenet
+zip_path=F:\imagenet\imagenet-object-localization-challenge.zip
+started_at=2026-06-27T20:14:38.9162573+05:00

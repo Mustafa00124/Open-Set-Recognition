@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from geometric import analysis as _geometry
+from geometric import learned_metrics as _geometry
 
 
 LATENT_SPACE_METRIC_ROWS = _geometry.LATENT_SPACE_METRIC_ROWS

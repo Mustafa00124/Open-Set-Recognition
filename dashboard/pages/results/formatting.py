@@ -79,7 +79,7 @@ def _pool_sort_key(pool_base):
     s = s.strip().upper()
     if s == "FULL":
         s = "A"
-    order = {"A": 0, "B": 1, "C": 2, "D": 3, "E": 4, "F": 5, "G": 6, "H": 7, "I": 8, "J": 9, "K": 10, "L": 11, "M": 12}
+    order = {chr(ord("A") + i): i for i in range(ord("U") - ord("A") + 1)}
     if s in order:
         return (0, order[s], s)
     return (1, s)
@@ -168,6 +168,22 @@ def _formatted_dim_sort_key(dim, label):
     if dim == "pool_variant":
         return (_pool_variant_sort_key(label), str(label))
     return (0, str(label))
+
+
+def _table_dims_for_workspace(workspace_key="main_experiments"):
+    dims = [(dim, label) for dim, label in TABLE_DIMS if dim != "dataset"]
+    if workspace_key == "hp_ablation":
+        existing = {dim for dim, _label in dims}
+        dims.extend((dim, label) for dim, label in HP_ABLATION_ONLY_TABLE_DIMS if dim not in existing)
+    return dims
+
+
+def _graph_factor_dims_for_workspace(workspace_key="main_experiments"):
+    dims = [(dim, label) for dim, label in GRAPH_FACTOR_DIMS if dim != "dataset"]
+    if workspace_key == "hp_ablation":
+        existing = {dim for dim, _label in dims}
+        dims.extend((dim, label) for dim, label in HP_ABLATION_ONLY_GRAPH_FACTOR_DIMS if dim not in existing)
+    return dims
 
 
 def _metric_scale_for_display(metric_key, value):
@@ -279,18 +295,20 @@ def _style_bold_min(df, id_col="Method", numeric_df=None):
     return df.style.apply(bold_min)
 
 
-def _context_header(ctx_map):
+def _context_header(ctx_map, table_dims=None):
+    table_dims = table_dims or TABLE_DIMS
     parts = []
-    for dim, label in TABLE_DIMS:
+    for dim, label in table_dims:
         if dim not in ctx_map:
             continue
         parts.append(f"{label}={_format_dim_value(dim, ctx_map[dim])}")
     return " | ".join(parts)
 
 
-def _geometry_factor_tabs(key_suffix):
-    row_labels = [lbl for _, lbl in TABLE_DIMS]
-    row_label_to_dim = {lbl: dim for dim, lbl in TABLE_DIMS}
+def _geometry_factor_tabs(key_suffix, workspace_key="main_experiments"):
+    table_dims = _table_dims_for_workspace(workspace_key)
+    row_labels = [lbl for _, lbl in table_dims]
+    row_label_to_dim = {lbl: dim for dim, lbl in table_dims}
     selected_row_label = st.radio(
         "Row factor",
         options=row_labels,
@@ -298,7 +316,7 @@ def _geometry_factor_tabs(key_suffix):
         key=f"large_geom_row_factor_{key_suffix}",
     )
     row_dim = row_label_to_dim[selected_row_label]
-    col_dims = [(d, lbl) for d, lbl in TABLE_DIMS if d != row_dim]
+    col_dims = [(d, lbl) for d, lbl in table_dims if d != row_dim]
     return row_dim, col_dims
 
 

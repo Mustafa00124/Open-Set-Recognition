@@ -68,7 +68,7 @@ def _render_workspace_tab(key: str) -> None:
             [
                 "Goal: study which positive augmentation variants help the supervised side of OSR.",
                 "Typical questions: does the original view, RandAugment-style positive augmentation, duplication, rotation, or translation help most?",
-                "Method family: `p_original`, `pos`, `p_duplicate`, `p_rotate`, `p_translate_x`, `p_translate_y`, `p_translate`, and `p_rotate_translate`.",
+                "Method family: `p_legacy`, `p_ra`, curated `p_ra2`-`p_ra5`, `p_duplicate`, isolated RandAugment primitives, and grouped transforms such as `p_translate` and `p_rotate_translate`.",
                 "What belongs here: positive-only comparisons. This workspace should not be mixed with negative augmentation sweeps.",
             ]
         )
@@ -87,18 +87,26 @@ def _render_cifar_pool_table() -> None:
 | Pool | Role | Included classes |
 | --- | --- | --- |
 | `A` | Full pool | airplane, automobile, bird, cat, deer, dog, frog, horse, ship, truck |
-| `B` | Large morphology pool | bird, cat, deer, dog, frog, horse |
-| `C` | Large morphology pool | airplane, automobile, ship, truck |
-| `D` | Pair baseline | automobile, dog, truck |
-| `E` | Add intervention | airplane, automobile, dog |
-| `F` | Pair baseline | cat, dog, truck |
-| `G` | Add intervention | deer, horse, truck |
-| `H` | Pair baseline | cat, dog |
-| `I` | Swap intervention | deer, horse |
-| `J` | Pair baseline | dog, airplane |
-| `K` | Pair baseline | frog, ship |
-| `L` | Pair baseline | automobile, truck |
-| `M` | Swap intervention | automobile, airplane |
+| `B` | Six-class preset | bird, cat, deer, dog, frog, horse |
+| `C` | Four-class preset | airplane, automobile, ship, truck |
+| `D` | Trio preset | automobile, dog, truck |
+| `E` | Trio preset | airplane, automobile, dog |
+| `F` | Trio preset | cat, dog, truck |
+| `G` | Trio preset | deer, horse, truck |
+| `H` | Pair preset | cat, dog |
+| `I` | Pair preset | deer, horse |
+| `J` | Pair preset | airplane, dog |
+| `K` | Pair preset | frog, ship |
+| `L` | Pair preset | automobile, truck |
+| `M` | Pair preset | airplane, automobile |
+| `N` | Pair preset | automobile, deer |
+| `O` | Trio preset | bird, cat, dog |
+| `P` | Trio preset | bird, deer, horse |
+| `Q` | Trio preset | airplane, bird, dog |
+| `R` | Trio preset | bird, frog, ship |
+| `S` | Trio preset | automobile, cat, dog |
+| `T` | Trio preset | automobile, deer, horse |
+| `U` | Trio preset | automobile, frog, ship |
 """
     )
 
@@ -109,16 +117,46 @@ def _render_mnist_pool_table() -> None:
 | Pool | Role | Included digit classes |
 | --- | --- | --- |
 | `A` | Full pool | 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 |
-| `B` | Large morphology pool | loop/curved digits: 0, 3, 6, 8, 9 |
-| `C` | Large morphology pool | open/angular digits: 1, 2, 4, 5, 7 |
-| `D` | Pair baseline | 3, 8 |
-| `E` | Add intervention | 3, 8, 9 |
-| `F` | Pair baseline | 1, 7 |
-| `G` | Add intervention | 1, 4, 7 |
-| `H` | Pair baseline | 0, 6 |
-| `I` | Swap intervention | 0, 9 |
-| `J` | Trio baseline | 1, 4, 7 |
-| `K` | Swap intervention | 1, 2, 4 |
+| `B` | Pair preset | 3, 5 |
+| `C` | Pair preset | 8, 9 |
+| `D` | Pair preset | 3, 9 |
+| `E` | Pair preset | 1, 3 |
+| `F` | Pair preset | 6, 7 |
+| `G` | Pair preset | 3, 4 |
+| `H` | Trio preset | 3, 5, 7 |
+| `I` | Trio preset | 7, 8, 9 |
+| `J` | Trio preset | 3, 7, 9 |
+| `K` | Trio preset | 1, 3, 7 |
+| `L` | Trio preset | 3, 4, 7 |
+| `M` | Trio preset | 3, 4, 5 |
+| `N` | Trio preset | 4, 8, 9 |
+| `O` | Trio preset | 3, 4, 9 |
+| `P` | Trio preset | 1, 3, 4 |
+| `Q` | Trio preset | 4, 6, 7 |
+| `R` | Trio preset | 3, 5, 8 |
+| `S` | Trio preset | 3, 8, 9 |
+| `T` | Trio preset | 1, 3, 8 |
+| `U` | Trio preset | 6, 7, 8 |
+| `V` | Trio preset | 3, 4, 8 |
+"""
+    )
+
+
+def _render_imagenet_pool_table() -> None:
+    st.markdown(
+        """
+| Pool | Role | Included ImageNet-64 classes |
+| --- | --- | --- |
+| `A` | Full known pool | Tabby Cat, Red Fox, Ambulance, Fire Truck, Hammer, Screwdriver, Hotdog, Banana, Poncho, T-Shirt |
+| `B` | Close pair | Hammer, Screwdriver |
+| `C` | Middle pair | Tabby Cat, T-Shirt |
+| `D` | Far pair | Red Fox, Ambulance |
+| `E` | Close pair + Banana | Hammer, Screwdriver, Banana |
+| `F` | Middle pair + Banana | Tabby Cat, T-Shirt, Banana |
+| `G` | Far pair + Banana | Red Fox, Ambulance, Banana |
+| `H` | Close pair + Fire Truck | Hammer, Screwdriver, Fire Truck |
+| `I` | Middle pair + Fire Truck | Tabby Cat, T-Shirt, Fire Truck |
+| `J` | Far pair + Fire Truck | Red Fox, Ambulance, Fire Truck |
 """
     )
 
@@ -126,92 +164,121 @@ def _render_mnist_pool_table() -> None:
 def _render_geometric_metric_table() -> None:
     data_rows = [
         {
-            "Metric": "Inter-centroid Euclidean / angular",
-            "Space": "Custom data-view embeddings",
-            "Tells you": "How far class centroids are from one another. Larger distances usually mean cleaner class separation.",
-            "Read": "Higher is more separated; used for within-known and known-unknown inter-class comparisons.",
+            "Category": "Intra-class",
+            "Metric": "Global intra-class spread",
+            "Space": "DINO / custom data-view embeddings",
+            "Tells you": "Mean sampled pairwise Euclidean distance between same-class embeddings.",
+            "Read": "Higher means the class occupies a wider global region.",
         },
         {
-            "Metric": "Intra-class diversity",
+            "Category": "Intra-class",
+            "Metric": "Local intra-class spread",
+            "Space": "DINO / custom data-view embeddings",
+            "Tells you": "Mean Euclidean distance from each sample to its nearest same-class neighbors.",
+            "Read": "Higher means local same-class neighborhoods are looser.",
+        },
+        {
+            "Category": "Intra-class",
+            "Metric": "Intrinsic dimension (TwoNN)",
             "Space": "Image space, DINO, custom data-view embeddings",
-            "Tells you": "Average per-class within-class distance or spread before averaging across a pool.",
-            "Read": "Use pool average, not class-score sum; higher means more intra-class variation.",
-        },
-        {
-            "Metric": "Intrinsic dimension",
-            "Space": "DINO data geometry",
-            "Tells you": "How many effective DINO dimensions are occupied by the selected samples.",
+            "Tells you": "Estimated dimensionality of the sampled data manifold using nearest-neighbor distance ratios.",
             "Read": "Higher means a higher-dimensional DINO manifold; compare within the same dataset/sample setting.",
         },
         {
-            "Metric": "Isotropy",
-            "Space": "DINO / custom data-view embeddings",
-            "Tells you": "How evenly the input data manifold view uses embedding directions.",
-            "Read": "Higher means the data view is less dominated by a few directions.",
-        },
-        {
+            "Category": "Intra-class",
             "Metric": "Neighborhood density k",
             "Space": "Image space, DINO, custom data-view embeddings",
             "Tells you": "Average distance to the k nearest samples around each image.",
             "Read": "Lower means local neighborhoods are denser.",
         },
         {
+            "Category": "Inter-class",
+            "Metric": "Inter-class centroid / pairwise distance",
+            "Space": "DINO / custom data-view embeddings",
+            "Tells you": "How far classes are from one another by centroid distance and sampled cross-class pairwise distance.",
+            "Read": "Higher means classes are more separated.",
+        },
+        {
+            "Category": "Inter-class",
             "Metric": "Neighborhood purity k",
             "Space": "Image space, DINO, custom data-view embeddings",
             "Tells you": "Fraction of each image's k nearest neighbors that share its class label.",
             "Read": "Higher means local neighborhoods respect class identity.",
         },
         {
+            "Category": "Inter-class",
             "Metric": "Mean class margin k",
             "Space": "Image space, DINO, custom data-view embeddings",
-            "Tells you": "Same-class k-neighbor distance minus sampled other-class distance, stored globally, by class, and by ordered class pair.",
-            "Read": "Lower or more negative means same-class samples are closer than other-class samples.",
+            "Tells you": "Sampled other-class distance minus same-class k-neighbor distance, stored globally, by class, and by ordered class pair.",
+            "Read": "Higher means same-class samples are closer than other-class samples.",
         },
     ]
     learned_rows = [
         {
+            "Category": "Intra-class",
+            "Metric": "Global intra-class spread",
+            "Space": "Trained OSR penultimate / logits",
+            "Tells you": "Mean distance from same-class samples to their learned class centroid.",
+            "Read": "Lower means tighter learned class clusters.",
+        },
+        {
+            "Category": "Intra-class",
+            "Metric": "Intrinsic dimension (TwoNN)",
+            "Space": "Trained OSR penultimate / logits / input DINO",
+            "Tells you": "Nearest-neighbor intrinsic dimension estimate for the learned or input representation.",
+            "Read": "Compare within the same dataset and sample policy.",
+        },
+        {
+            "Category": "Intra-class",
+            "Metric": "Participation ratio / isotropy",
+            "Space": "Trained OSR penultimate / logits / input DINO",
+            "Tells you": "Effective dimensionality and variance balance across representation directions.",
+            "Read": "Higher usually means less directional collapse.",
+        },
+        {
+            "Category": "Intra-class",
+            "Metric": "Jacobian effective rank",
+            "Space": "Trained OSR penultimate",
+            "Tells you": "Effective rank of local input-to-representation sensitivity.",
+            "Read": "Use as a local representation complexity diagnostic.",
+        },
+        {
+            "Category": "Inter-class",
             "Metric": "Latent inter-centroid distance / angle",
             "Space": "Trained OSR penultimate / logits",
             "Tells you": "How far learned class centers are from one another inside a trained OSR model.",
             "Read": "Higher usually means the model has learned more separated class representations.",
         },
         {
-            "Metric": "Latent intra-class spread",
-            "Space": "Trained OSR penultimate / logits",
-            "Tells you": "How much same-class samples spread inside the learned representation.",
-            "Read": "Lower means tighter learned class clusters; interpret with inter-class separation.",
+            "Category": "Inter-class",
+            "Metric": "Neighborhood purity k10 / purity gain",
+            "Space": "Trained OSR penultimate and input DINO",
+            "Tells you": "Penultimate kNN class purity, plus penultimate purity minus input DINO purity.",
+            "Read": "Higher purity and positive gain mean the learned representation improves local class organization over DINO.",
         },
         {
+            "Category": "Inter-class",
             "Metric": "Separation ratio",
             "Space": "Trained OSR penultimate / logits",
             "Tells you": "Inter-class centroid distance divided by within-class spread.",
             "Read": "Higher means learned classes are far apart relative to their own spread.",
         },
         {
-            "Metric": "Intrinsic dimension",
-            "Space": "Trained OSR penultimate / logits",
-            "Tells you": "How many effective dimensions the trained model representation occupies.",
-            "Read": "Compare within the same dataset and sample policy; extreme collapse or expansion can be diagnostic.",
-        },
-        {
-            "Metric": "Isotropy / participation",
-            "Space": "Trained OSR penultimate / logits",
-            "Tells you": "How evenly learned representation variance is distributed across directions.",
-            "Read": "Higher usually means less directional collapse in the learned representation.",
-        },
-        {
+            "Category": "Circuit / classifier",
             "Metric": "Classifier prototype distances / angles",
             "Space": "Classifier weights",
             "Tells you": "How far learned class weight vectors are from one another.",
             "Read": "Higher means classifier prototypes are more separated.",
         },
         {
+            "Category": "Circuit / classifier",
             "Metric": "Classifier weight norm / condition number",
             "Space": "Classifier weights",
             "Tells you": "Scale balance and numerical conditioning of classifier weights.",
             "Read": "Large CV or condition number can indicate uneven class heads.",
         },
         {
+            "Category": "Circuit / classifier",
             "Metric": "Circuit / classifier properties",
             "Space": "Trained OSR classifier and circuit summaries",
             "Tells you": "Whether learned heads or circuit-style summaries are balanced, separated, or dominated by a few components.",
@@ -235,7 +302,7 @@ def _render_geometric_metric_table() -> None:
 page_tabs = st.tabs(["Dataset Pools", "Geometric Metrics", "Workspaces"])
 
 with page_tabs[0]:
-    pool_tabs = st.tabs(["CIFAR10 -> CIFAR100", "MNIST -> EMNIST"])
+    pool_tabs = st.tabs(["CIFAR10 -> CIFAR100", "MNIST -> EMNIST", "ImageNet-64"])
     with pool_tabs[0]:
         st.markdown("### CIFAR10 -> CIFAR100 Pool Presets")
         st.caption("These pools are used by the CIFAR10+100 workspace family to control the known-class subset.")
@@ -248,7 +315,17 @@ with page_tabs[0]:
             "- MNIST training uses digit classes only. Test data includes MNIST digit samples as known candidates and EMNIST letters as unknown classes."
         )
         st.markdown(
-            "- Pool design starts from full coverage, then adds morphology-based and swap-style variants for confusable digit groups."
+            "- Pool design starts from full coverage, then adds pair and trio presets for confusable digit groups."
+        )
+    with pool_tabs[2]:
+        st.markdown("### ImageNet-64 Pool Presets")
+        st.caption("These pools control the known ImageNet-64 classes. Variants `v1000` and `v500` control the per-class training subset size.")
+        _render_imagenet_pool_table()
+        st.markdown(
+            "- Pool `A` is the full 10-class known set. Pools `B`-`D` are the selected close, middle, and far pairs from SimpleCNN4 geometric similarity."
+        )
+        st.markdown(
+            "- Pools `E`-`G` add Banana to `B`-`D`; pools `H`-`J` add Fire Truck to `B`-`D`."
         )
 
 with page_tabs[1]:

@@ -21,7 +21,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from dashboard.analytics_common import format_run_cell_mean_std
 from dashboard.pages.results import config, formatting, loading
-from dashboard.services.results import cache_compute, cache_fingerprint
+from dashboard.services.results import cache_compute
 
 
 def _bind_page_helpers():
@@ -65,8 +65,7 @@ def run(args):
         views = views[: int(args.limit)]
     start = time.perf_counter()
     results = []
-    source_paths = cache_compute.source_paths_for_df(df)
-    source_fingerprint_hash = cache_fingerprint.source_fingerprint(source_paths)["hash"]
+    source_fingerprint_hash = cache_compute.dataframe_cache_token(df)
     for row_dim, col_dim, collapse_dim in views:
         result = cache_compute.get_or_compute_average_table_cache(
             df,

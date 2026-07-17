@@ -1,3 +1,5 @@
+"""Training loops and helpers for the project's centralized OSR methods."""
+
 import math
 import itertools
 import random
@@ -37,18 +39,23 @@ def _tqdm_file_for_training():
         __slots__ = ("_f",)
 
         def __init__(self, f):
+            """Wrap a stream while preserving the file-like interface tqdm needs."""
             self._f = f
 
         def write(self, s):
+            """Forward text written by tqdm to the wrapped stream."""
             return self._f.write(s)
 
         def flush(self):
+            """Flush the wrapped output stream."""
             return self._f.flush()
 
         def isatty(self):
+            """Report TTY support so tqdm keeps its interactive rendering mode."""
             return True
 
         def fileno(self):
+            """Return the wrapped stream's file descriptor."""
             return self._f.fileno()
 
     return _StdoutAsTTY(sys.stdout)
@@ -65,6 +72,7 @@ from methods.augmentations.custom_negatives import (
 
 
 def build_local_model(global_model, model_name, device):
+    """Create a device-local model matching the supplied model configuration."""
     dropout_obj = getattr(global_model, "dropout", 0.0)
     dropout = float(dropout_obj.p) if isinstance(dropout_obj, nn.Dropout) else float(dropout_obj)
     use_batchnorm = bool(getattr(global_model, "use_batchnorm", True))
@@ -144,6 +152,7 @@ def build_local_model(global_model, model_name, device):
 
 
 def build_optimizer(model, args):
+    """Build the configured optimizer over the model's trainable parameters."""
     params = filter(lambda p: p.requires_grad, model.parameters())
     if args.optimizer == "sgd":
         return optim.SGD(
@@ -158,17 +167,20 @@ def build_optimizer(model, args):
 
 
 def _unwrap_output(out):
+    """Return logits from either a tensor output or a tuple-style model output."""
     if isinstance(out, tuple):
         return out[-1]
     return out
 
 
 def _build_ce_criterion(args, device):
+    """Create the label-smoothed cross-entropy loss on the target device."""
     smoothing = float(getattr(args, "label_smoothing", 0.0))
     return nn.CrossEntropyLoss(label_smoothing=smoothing).to(device)
 
 
 def _build_augmentations(sz):
+    """Build the random augmentation policy used for cut-paste negatives."""
     aug_crop = transforms.RandomChoice([
         transforms.RandomResizedCrop(sz, scale=(0.1, 0.33)),
         transforms.Lambda(lambda img: blur(img)),
@@ -184,6 +196,7 @@ def _build_augmentations(sz):
 
 
 def _augment_batch(X, aug, device):
+    """Apply a single-image augmentation to every sample in a batch."""
     x_cpu = X.detach().cpu()
     augmented = []
     for i in range(x_cpu.size(0)):
@@ -192,6 +205,7 @@ def _augment_batch(X, aug, device):
 
 
 def _build_neg_labels(batch_size, strategy, num_classes, device, label_offset=0):
+    """Construct unknown or randomly assigned labels for generated negatives."""
     if strategy == "random":
         return torch.randint(0, num_classes, (batch_size,), device=device) + label_offset
     return torch.zeros(batch_size, dtype=torch.long, device=device)
@@ -271,6 +285,10 @@ _NEG_TOKEN_TO_INTERNAL = {
     "cm": "cutmix", "cutmix": "cutmix",
     "mu": "mixup", "mixup": "mixup",
     "mo": "mixup",
+    "bnw": "bnw", "blackwhite": "bnw", "black_white_noise": "bnw",
+    "noise": "bnw", "no": "bnw",
+    "black": "bnw", "bk": "bnw",
+    "white": "bnw", "wh": "bnw",
 }
 _VALID_NEG_INTERNAL = frozenset(_NEG_TOKEN_TO_INTERNAL.values())
 _POOL4_BASE_TYPES = ("cutout", "cutmix", "mixup", "shuffle")
@@ -399,6 +417,7 @@ def build_negative_generator(method, model, device, args):
             return {"mixup": None, "cutout": None, "cutmix": None}
 
         def _unknown_only(data_key, target_key):
+            """Select only unknown-labelled samples from an OpenMix component."""
             data = comp.get(data_key)
             targets = comp.get(target_key)
             if data is None or targets is None:
@@ -415,6 +434,7 @@ def build_negative_generator(method, model, device, args):
         }
 
     def _gen(X, y=None):
+        """Generate and concatenate the negative samples selected by the method spec."""
         if has_fgsm_until_positive and y is None:
             raise ValueError("negative method uses fgsm_until_positive; pass labels y to the generator (e.g. neg_gen(X, y)).")
         parts = []
@@ -597,6 +617,7 @@ def _append_osr_validation(
     train_loader,
     val_history,
 ):
+    """Evaluate the model at the configured interval and record OSR metrics."""
     do_validation = test_loader is not None and known_classes is not None and method is not None
     if not do_validation:
         return
@@ -652,6 +673,7 @@ def _append_osr_validation(
 
 
 def _epoch_progress_footer(epoch, epoch_losses, epoch_neg_losses, loss_history, loss_neg_history, args):
+    """Record epoch losses, print progress, and update an optional progress file."""
     avg_loss = sum(epoch_losses) / len(epoch_losses) if epoch_losses else 0.0
     loss_history.append(avg_loss)
     if epoch_neg_losses:
@@ -940,9 +962,16 @@ def train_osr_centralized_openmix_bank(
             if bank is None:
                 raise RuntimeError("openmix_bank: missing precomputed bank (args._openmix_negative_bank_tensor)")
             active = getattr(args, "_openmix_bank_active_indices", None)
+            active_groups = getattr(args, "_openmix_bank_active_groups", None)
             valid_mask = getattr(args, "_openmix_negative_bank_valid_mask", None)
             X_cat, y_cat = build_custom_openmix_batch_from_bank(
-                X, y, sample_idx, bank, active_aug_indices=active, valid_mask=valid_mask
+                X,
+                y,
+                sample_idx,
+                bank,
+                active_aug_indices=active,
+                valid_mask=valid_mask,
+                active_aug_groups=active_groups,
             )
             if X_cat.size(0) == 0 or y_cat.size(0) == 0:
                 continue

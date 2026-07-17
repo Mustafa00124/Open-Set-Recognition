@@ -1,3 +1,5 @@
+"""OpenMixup, OpenCutout, and OpenCutmix generation utilities for OSR."""
+
 ###################################
 import time
 from tqdm import tqdm
@@ -22,6 +24,7 @@ from torch.utils.data import Dataset , DataLoader
 
 
 def main():
+    """Run a small CIFAR-10 demonstration of the OpenMix generators."""
 
     transform = transforms.Compose(
         [
@@ -118,10 +121,12 @@ class OpenCutout(object):
 
 
     def shuffle(self):
+        """Randomize the order used to draw the next generated batch."""
         self.order = torch.randperm(self.negative_sample_num)
         self.point = 0
 
     def grabcut(self):
+        """Extract foreground masks and auxiliary samples from the training set."""
 
         progress_bar = tqdm(self.trainset)
         for i, (images, labels) in enumerate(progress_bar):
@@ -161,6 +166,7 @@ class OpenCutout(object):
 
     # Get a batch of data
     def get_data(self):
+        """Return the next shuffled batch of images, masks, and labels."""
 
         if self.point+self.batchsize > self.negative_sample_num:
             self.shuffle()
@@ -179,6 +185,7 @@ class OpenCutout(object):
 
     # Generate trivial masks
     def get_trivial_mask(self):
+        """Build randomly positioned masks for auxiliary positive samples."""
 
         # random order
         shuffle_index = torch.randperm(self.negative_sample_num)
@@ -198,6 +205,7 @@ class OpenCutout(object):
     # Generate a batch of samples including negative samples and auxiliary_positive_samples
     # to prevent shortcuts.
     def generate(self):
+        """Create a batch of OpenCutout negatives and auxiliary positives."""
 
         selected_pic, selected_fg, selected_labels = self.get_data()
         # Obtain trivial masks to generate auxiliary_positive_samples
@@ -263,10 +271,12 @@ class OpenCutmix(object):
 
 
     def shuffle(self):
+        """Randomize the order used to draw the next generated batch."""
         self.order = torch.randperm(self.negative_sample_num)
         self.point = 0
 
     def grabcut(self):
+        """Extract foreground masks and auxiliary samples from the training set."""
 
         progress_bar = tqdm(self.trainset)
         for i, (images, labels) in enumerate(progress_bar):
@@ -303,6 +313,7 @@ class OpenCutmix(object):
 
     # Get a batch of data
     def get_data(self):
+        """Return the next shuffled batch of images, masks, and labels."""
 
         if self.point + self.batchsize > self.negative_sample_num:
             self.shuffle()
@@ -319,6 +330,7 @@ class OpenCutmix(object):
 
     # Generate trivial masks
     def get_trivial_mask(self):
+        """Build randomly positioned masks for auxiliary positive samples."""
 
         # random order
         shuffle_index = torch.randperm(self.negative_sample_num)
@@ -339,6 +351,7 @@ class OpenCutmix(object):
     # Generate a batch of samples including negative samples and auxiliary_positive_samples
     # to prevent shortcuts.
     def generate(self):
+        """Create a batch of OpenCutmix negatives and auxiliary positives."""
 
         selected_pic, selected_fg, selected_labels = self.get_data()
         masks = self.get_trivial_mask()[:selected_pic.shape[0]]
@@ -471,6 +484,7 @@ def grabcut(images, targets, lowerbound, upperbound, iterations=GRABCUT_DEFAULT_
     return selected_pic, foreground, labels
 
 def flip_for_openset(data):
+    """Create a strongly rearranged image batch for OpenCutmix filler content."""
 
 
     image_h, image_w = data.shape[2:]

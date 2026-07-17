@@ -113,6 +113,40 @@ def _build_training_cmd(job: dict, progress_path: Path) -> list[str]:
         "--progress_file",
         str(progress_path),
     ]
+    if str(cfg.get("pool") or "").strip():
+        cmd.extend(["--pool", str(cfg.get("pool"))])
+    if str(cfg.get("pool_version") or "").strip():
+        cmd.extend(["--pool_version", str(cfg.get("pool_version"))])
+    if int(cfg.get("max_train_samples_per_known_class") or 0) > 0:
+        cmd.extend(["--max_train_samples_per_known_class", str(int(cfg.get("max_train_samples_per_known_class")))])
+    if int(cfg.get("max_test_samples_per_known_class") or 0) > 0:
+        cmd.extend(["--max_test_samples_per_known_class", str(int(cfg.get("max_test_samples_per_known_class")))])
+    ssl_method = str(cfg.get("ssl_method") or "none")
+    if ssl_method and ssl_method != "none":
+        cmd.extend(
+            [
+                "--ssl_method",
+                ssl_method,
+                "--ssl_epochs",
+                str(int(cfg.get("ssl_epochs") or cfg.get("epochs") or 10)),
+                "--ssl_lr",
+                str(float(cfg.get("ssl_lr") or 1e-3)),
+                "--ssl_weight_decay",
+                str(float(cfg.get("ssl_weight_decay") or 1e-5)),
+                "--ssl_temperature",
+                str(float(cfg.get("ssl_temperature") or 0.2)),
+                "--ssl_eval_every",
+                str(int(cfg.get("ssl_eval_every") or 5)),
+                "--ssl_patience",
+                str(int(cfg.get("ssl_patience") or 10)),
+                "--ssl_min_delta",
+                str(float(cfg.get("ssl_min_delta") or 1e-4)),
+                "--ssl_monitor",
+                str(cfg.get("ssl_monitor") or "neighborhood_purity_k10"),
+                "--ssl_eval_max_samples",
+                str(int(cfg.get("ssl_eval_max_samples") or 4096)),
+            ]
+        )
     return cmd
 
 

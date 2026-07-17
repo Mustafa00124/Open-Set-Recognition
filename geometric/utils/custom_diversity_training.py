@@ -15,8 +15,10 @@ import torch
 
 from methods.algorithms import parse_negative_method, train_osr_centralized
 from dataloading.dataloader import get_osr_centralized_loaders, num_classes_total_for_dataset, num_eval_label_space_for_dataset
+from dataloading.imagenet_manifest import IMAGENET_KNOWN_CLASSES
 from eval.evaluation import evaluate_centralized_osr
 from study.known_layouts import get_known_path_parts
+from geometric.utils.ssl_embedding_training import train_contrastive_positive_embedding
 from models.models import (
     ResNet18Custom,
     ResNet34Custom,
@@ -26,6 +28,11 @@ from models.models import (
     SimpleCNN3,
     SimpleCNN4,
     SimpleCNN5,
+    SimpleCNNImageNet,
+    SimpleCNN2ImageNet,
+    SimpleCNN3ImageNet,
+    SimpleCNN4ImageNet,
+    SimpleCNN5ImageNet,
     VGG11BN,
     VGG13BN,
     VGG16BN,
@@ -144,16 +151,46 @@ def normalize_model_name(name):
         "ResNet18Custom": "resnet18",
         "ResNet34Custom": "resnet34",
         "ResNet50Custom": "resnet50",
+        "SCNNImageNet": "SimpleCNNImageNet",
+        "SCNN2ImageNet": "SimpleCNN2ImageNet",
+        "SCNN3ImageNet": "SimpleCNN3ImageNet",
+        "SCNN4ImageNet": "SimpleCNN4ImageNet",
+        "SCNN5ImageNet": "SimpleCNN5ImageNet",
     }.get(key, key)
 
 
 def build_model(args, channels, size, out_dim):
     n_k = 16
     model = normalize_model_name(getattr(args, "model", None))
+    dataset = str(getattr(args, "dataset", "") or "").lower()
     dropout = float(getattr(args, "dropout", 0.0) or 0.0)
     use_batchnorm = bool(getattr(args, "use_batchnorm", 1))
     if hasattr(args, "model"):
         args.model = model
+    imagenet_scnn = {
+        "SimpleCNN": SimpleCNNImageNet,
+        "SimpleCNNImageNet": SimpleCNNImageNet,
+        "SimpleCNN2": SimpleCNN2ImageNet,
+        "SimpleCNN2ImageNet": SimpleCNN2ImageNet,
+        "SimpleCNN3": SimpleCNN3ImageNet,
+        "SimpleCNN3ImageNet": SimpleCNN3ImageNet,
+        "SimpleCNN4": SimpleCNN4ImageNet,
+        "SimpleCNN4ImageNet": SimpleCNN4ImageNet,
+        "SimpleCNN5": SimpleCNN5ImageNet,
+        "SimpleCNN5ImageNet": SimpleCNN5ImageNet,
+    }
+    if dataset == "imagenet" and model in imagenet_scnn:
+        image_model = imagenet_scnn[model]
+        if hasattr(args, "model"):
+            args.model = image_model.__name__
+        return image_model(
+            in_channels=channels,
+            input_size=size,
+            n_kernels=n_k,
+            out_dim=out_dim,
+            dropout=dropout,
+            use_batchnorm=use_batchnorm,
+        )
     if model == "SimpleCNN":
         return SimpleCNN(channels, size, n_kernels=n_k, out_dim=out_dim, dropout=dropout, use_batchnorm=use_batchnorm)
     if model == "SimpleCNN2":
@@ -275,6 +312,8 @@ def _hyperparam_path_parts(args, has_negatives, integration_mode):
 
 def _saved_method_label(method_str):
     s = str(method_str or "").strip()
+    if s in ("ssl", "contrastive_ssl", "ssl_contrastive", "contrastive_positive", "simclr"):
+        return "ssl"
     if s == "openmix_bank_ra":
         return "combined"
     if s in ("openmix_bank", "negative"):
@@ -319,6 +358,34 @@ def _resolve_openmix_bank_read_path(args):
     return p6
 
 
+def _is_ssl_embedding_run(args) -> bool:
+    method = str(getattr(args, "method", "") or "").strip().lower()
+    ssl_method = str(getattr(args, "ssl_method", "none") or "none").strip().lower()
+    return method in {"ssl", "contrastive_ssl", "ssl_contrastive", "contrastive_positive", "simclr"} or ssl_method not in {
+        "",
+        "none",
+        "off",
+        "false",
+        "0",
+    }
+
+
+def _ssl_hyperparam_path_parts(args) -> list[str]:
+    return [
+        f"batch_size_{args.batch_size}",
+        f"ssl_method_{str(args.ssl_method or 'contrastive_positive')}",
+        f"ssl_epochs_{int(args.ssl_epochs)}",
+        f"ssl_lr_{_fmt_float_for_path(args.ssl_lr)}",
+        f"ssl_weight_decay_{_fmt_float_for_path(args.ssl_weight_decay)}",
+        f"ssl_temperature_{_fmt_float_for_path(args.ssl_temperature)}",
+        f"ssl_eval_every_{int(args.ssl_eval_every)}",
+        f"ssl_patience_{int(args.ssl_patience)}",
+        f"ssl_monitor_{str(args.ssl_monitor)}",
+        f"dropout_{_fmt_float_for_path(args.dropout)}",
+        f"use_batchnorm_{1 if bool(args.use_batchnorm) else 0}",
+    ]
+
+
 def _openmix_bank_write_path(args):
     if getattr(args, "openmix_bank_path", None):
         return Path(args.openmix_bank_path)
@@ -335,6 +402,8 @@ def _parse_args():
     parser.add_argument("--known_classes", default="110")
     parser.add_argument("--datadir", default="./data")
     parser.add_argument("--result_dir", default="geometry_results/diversity")
+    parser.add_argument("--pool", default="")
+    parser.add_argument("--pool_version", default="")
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--batch-size", dest="batch_size", type=int, default=128)
     parser.add_argument("--num_workers", type=int, default=8)
@@ -358,6 +427,8 @@ def _parse_args():
     parser.add_argument("--openmix_bank_rebuild", action="store_true")
     parser.add_argument("--openmix_bank_num_versions", type=int, default=5)
     parser.add_argument("--openmix_bank_active_augs", default="0,1,2,3")
+    parser.add_argument("--max_train_samples_per_known_class", type=int, default=0, help=argparse.SUPPRESS)
+    parser.add_argument("--max_test_samples_per_known_class", type=int, default=0, help=argparse.SUPPRESS)
     parser.add_argument("--ssl_method", default="none", help=argparse.SUPPRESS)
     parser.add_argument("--ssl_epochs", type=int, default=10, help=argparse.SUPPRESS)
     parser.add_argument("--ssl_lr", type=float, default=1e-3, help=argparse.SUPPRESS)
@@ -366,6 +437,11 @@ def _parse_args():
     parser.add_argument("--ssl_mask_ratio", type=float, default=0.4, help=argparse.SUPPRESS)
     parser.add_argument("--ssl_mask_block_size", type=int, default=4, help=argparse.SUPPRESS)
     parser.add_argument("--ssl_freeze_backbone", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--ssl_eval_every", type=int, default=5, help=argparse.SUPPRESS)
+    parser.add_argument("--ssl_patience", type=int, default=10, help=argparse.SUPPRESS)
+    parser.add_argument("--ssl_min_delta", type=float, default=1e-4, help=argparse.SUPPRESS)
+    parser.add_argument("--ssl_monitor", default="neighborhood_purity_k10", help=argparse.SUPPRESS)
+    parser.add_argument("--ssl_eval_max_samples", type=int, default=4096, help=argparse.SUPPRESS)
     parser.add_argument("--progress_file", default=None)
     parser.add_argument("--no_bls_evt", action="store_true")
     return parser.parse_args()
@@ -393,7 +469,12 @@ def _prepare_openmix_bank(args, device, num_classes_total):
     read_path = _resolve_openmix_bank_read_path(args)
     write_path = _openmix_bank_write_path(args)
     if args.openmix_bank_rebuild or not read_path.is_file():
-        full_known = list(range(num_classes_total_for_dataset(args.dataset)))
+        is_imagenet = str(args.dataset).lower() == "imagenet"
+        full_known = list(IMAGENET_KNOWN_CLASSES) if is_imagenet else list(range(num_classes_total_for_dataset(args.dataset)))
+        bank_loader_args = SimpleNamespace(**vars(args))
+        if is_imagenet:
+            bank_loader_args.pool = "canonical"
+            bank_loader_args.pool_version = "canonical"
         det_loader, _, _ = get_osr_centralized_loaders(
             args.dataset,
             args.datadir,
@@ -402,7 +483,7 @@ def _prepare_openmix_bank(args, device, num_classes_total):
             test_bs=256,
             drop_last=False,
             positive_aug="none",
-            args=args,
+            args=bank_loader_args,
         )
         print(f"Precomputing OpenMix negative bank -> {write_path}", flush=True)
         ds_key = str(args.dataset).lower()
@@ -420,6 +501,8 @@ def _prepare_openmix_bank(args, device, num_classes_total):
             num_stochastic_versions=int(args.openmix_bank_num_versions),
             grid_size=int(args.grid_size),
             perm_path=str(Path(args.permutation_path).resolve()),
+            bank_dtype="float16" if str(args.dataset).lower() == "imagenet" else "float32",
+            dense_bank_row_indices=is_imagenet,
         )
         read_path = write_path
     else:
@@ -448,15 +531,18 @@ def _prepare_openmix_bank(args, device, num_classes_total):
 def main():
     args = _parse_args()
     full_method = str(args.method).strip()
+    ssl_embedding_run = _is_ssl_embedding_run(args)
+    if ssl_embedding_run and str(args.ssl_method or "none").strip().lower() in {"", "none"}:
+        args.ssl_method = "contrastive_positive"
     negative_method, positive_aug = parse_method(full_method)
     args.method = negative_method
     args.method_display = full_method
 
-    bank_active = bank_active_augs_for_negative_method(args.method)
+    bank_active = None if ssl_embedding_run else bank_active_augs_for_negative_method(args.method)
     if bank_active is not None:
         args.method = "openmix_bank"
         args.openmix_bank_active_augs = ",".join(str(i) for i in bank_active)
-    elif parse_negative_method(negative_method) is not None:
+    elif not ssl_embedding_run and parse_negative_method(negative_method) is not None:
         raise SystemExit("Only bank-backed negatives are supported for diversity training.")
 
     random.seed(args.init_seed)
@@ -469,8 +555,8 @@ def main():
     known_classes = _known_classes(args, num_classes_total)
     k = len(known_classes)
 
-    is_openmix_bank = full_method in ("openmix_bank", "negative", "openmix_bank_ra") or bank_active is not None
-    has_negatives = parse_negative_method(args.method) is not None
+    is_openmix_bank = (not ssl_embedding_run) and (full_method in ("openmix_bank", "negative", "openmix_bank_ra") or bank_active is not None)
+    has_negatives = (not ssl_embedding_run) and parse_negative_method(args.method) is not None
     if is_openmix_bank or has_negatives:
         integration_mode = args.neg_integration
         if args.no_kplus1 and integration_mode == "kplus1":
@@ -485,7 +571,8 @@ def main():
         out_dim = k
     args.num_known_classes = k
 
-    channels, size = (3, 28) if str(args.dataset).lower() in ("mnist-emnist", "mnist+emnist") else (3, 32)
+    ds_key = str(args.dataset).lower()
+    channels, size = (3, 28) if ds_key in ("mnist-emnist", "mnist+emnist") else (3, 64) if ds_key == "imagenet" else (3, 32)
     device = torch.device(args.device)
     print(
         f"Custom diversity training: dataset={args.dataset}, method={full_method}, "
@@ -500,6 +587,7 @@ def main():
     if is_openmix_bank:
         _prepare_openmix_bank(args, device, num_classes_total)
 
+    loader_positive_aug = "pair:rand-augment-v2" if ssl_embedding_run else positive_aug
     train_loader, test_loader, _ = get_osr_centralized_loaders(
         args.dataset,
         args.datadir,
@@ -507,13 +595,166 @@ def main():
         train_bs=args.batch_size,
         test_bs=256,
         drop_last=False,
-        positive_aug=positive_aug,
+        positive_aug=loader_positive_aug,
         args=args,
         return_train_sample_index=bool(is_openmix_bank),
+        train_shuffle=True,
     )
 
     model = build_model(args, channels, size, out_dim)
     ssl_history = []
+    if ssl_embedding_run:
+        ssl_history = train_contrastive_positive_embedding(
+            model,
+            train_loader,
+            device=device,
+            channels=channels,
+            size=size,
+            epochs=int(args.ssl_epochs),
+            lr=float(args.ssl_lr),
+            weight_decay=float(args.ssl_weight_decay),
+            temperature=float(args.ssl_temperature),
+            validation_loader=test_loader,
+            eval_every=int(args.ssl_eval_every),
+            patience=int(args.ssl_patience),
+            min_delta=float(args.ssl_min_delta),
+            monitor=str(args.ssl_monitor),
+            eval_max_samples=int(args.ssl_eval_max_samples),
+            eval_seed=int(args.init_seed),
+            progress_file=args.progress_file,
+        )
+        best_epoch = None
+        best_monitor_score = None
+        restored_best_epoch = None
+        stop_reason = None
+        if ssl_history:
+            last_hist = ssl_history[-1]
+            best_epoch = last_hist.get("best_epoch")
+            best_monitor_score = last_hist.get("best_monitor_score")
+            restored_best_epoch = last_hist.get("restored_best_epoch")
+            stop_reason = last_hist.get("stop_reason")
+        wall_time_seconds = round(time.perf_counter() - run_start, 3)
+        method_saved = "ssl"
+        if str(args.dataset).lower() == "imagenet" and str(getattr(args, "pool", "") or "").strip():
+            known_path_parts = [f"pool_{str(args.pool).strip()}{str(getattr(args, 'pool_version', '') or '').strip()}".replace(" ", "_")]
+        else:
+            known_path_parts = get_known_path_parts(args.dataset, known_classes)
+        base_dir = (
+            Path(args.result_dir)
+            / method_saved
+            / args.dataset
+            / Path(*known_path_parts)
+            / normalize_model_name(args.model)
+            / "ssl"
+            / f"epochs_{int(args.ssl_epochs)}"
+            / "hparams"
+            / Path(*_ssl_hyperparam_path_parts(args))
+        ).resolve()
+        result_json_dir = base_dir / "result_json"
+        model_weights_dir = base_dir / "model_weights"
+        graphs_dir = base_dir / "graphs"
+        for path in (result_json_dir, model_weights_dir, graphs_dir):
+            path.mkdir(parents=True, exist_ok=True)
+
+        results_out = {
+            "artifact_kind": "data_diversity_custom_ssl_embedding",
+            "embedding_kind": "custom_ssl",
+            "method": method_saved,
+            "source_method": full_method,
+            "augmentations_full": ["Contrastive positive augmentation"],
+            "positive_aug": loader_positive_aug,
+            "dataset": args.dataset,
+            "model": normalize_model_name(args.model),
+            "num_known_classes": k,
+            "known_classes": known_classes,
+            "pool": str(getattr(args, "pool", "") or ""),
+            "pool_version": str(getattr(args, "pool_version", "") or ""),
+            "epochs": int(args.ssl_epochs),
+            "batch_size": int(args.batch_size),
+            "cd_lr": None,
+            "ssl_method": args.ssl_method,
+            "ssl_epochs": int(args.ssl_epochs),
+            "ssl_lr": float(args.ssl_lr),
+            "ssl_weight_decay": float(args.ssl_weight_decay),
+            "ssl_temperature": float(args.ssl_temperature),
+            "ssl_eval_every": int(args.ssl_eval_every),
+            "ssl_patience": int(args.ssl_patience),
+            "ssl_min_delta": float(args.ssl_min_delta),
+            "ssl_monitor": str(args.ssl_monitor),
+            "ssl_eval_max_samples": int(args.ssl_eval_max_samples),
+            "ssl_pretrain_final_loss": (ssl_history[-1]["loss"] if ssl_history else None),
+            "ssl_best_epoch": best_epoch,
+            "ssl_best_monitor_score": best_monitor_score,
+            "ssl_restored_best_epoch": restored_best_epoch,
+            "ssl_stop_reason": stop_reason,
+            "ssl_validation_history": ssl_history,
+            "weight_decay": float(args.weight_decay),
+            "dropout": float(args.dropout),
+            "label_smoothing": float(args.label_smoothing),
+            "sampling_mode": str(args.sampling_mode),
+            "use_batchnorm": int(args.use_batchnorm),
+            "momentum": float(args.momentum),
+            "seed": int(args.init_seed),
+            "neg_integration": None,
+            "kplus1_auroc_eval": None,
+            "kplus1": None,
+            "openmix_bank_path": None,
+            "openmix_bank_active_augs": None,
+            "train_loss": [float(item["loss"]) for item in ssl_history],
+            "train_loss_negative": [],
+            "val_history": [],
+            "cs_accuracy": None,
+            "os_accuracy": None,
+            "unknown_accuracy": None,
+            "known_accuracy": None,
+            "auroc": None,
+            "fpr95": None,
+            "aupr_in": None,
+            "aupr_out": None,
+            "oscr": None,
+            "score_type": "ssl_embedding",
+            "wall_time_seconds": wall_time_seconds,
+        }
+        json_path = result_json_dir / f"results_seed_{int(args.init_seed)}.json"
+        json_path.write_text(json.dumps(results_out, indent=2), encoding="utf-8")
+
+        model_path = model_weights_dir / f"model_seed_{int(args.init_seed)}.pt"
+        torch.save(model.state_dict(), model_path)
+
+        loss_curve_path = graphs_dir / f"loss_curve_seed_{int(args.init_seed)}.png"
+        loss_curve_saved = _write_loss_curve_png(
+            loss_curve_path,
+            [float(item["loss"]) for item in ssl_history],
+        )
+        final_accuracy_out = {
+            "artifact_kind": "data_diversity_training_final_accuracy",
+            "embedding_kind": "custom_ssl",
+            "dataset": args.dataset,
+            "method": method_saved,
+            "source_method": full_method,
+            "model": normalize_model_name(args.model),
+            "seed": int(args.init_seed),
+            "epochs": int(args.ssl_epochs),
+            "final_train_loss": _safe_float(ssl_history[-1]["loss"] if ssl_history else None),
+            "best_epoch": best_epoch,
+            "best_monitor_score": best_monitor_score,
+            "restored_best_epoch": restored_best_epoch,
+            "stop_reason": stop_reason,
+            "final_train_loss_negative": None,
+            "final_validation": None,
+            "final_evaluation": {},
+            "paths": {
+                "results_json": str(json_path),
+                "loss_curve_png": str(loss_curve_path) if loss_curve_saved else None,
+                "model_weights": str(model_path),
+            },
+            "wall_time_seconds": wall_time_seconds,
+        }
+        final_accuracy_path = result_json_dir / f"final_accuracy_seed_{int(args.init_seed)}.json"
+        final_accuracy_path.write_text(json.dumps(final_accuracy_out, indent=2), encoding="utf-8")
+        print(f"Custom SSL embedding training complete. Saved model: {model_path}", flush=True)
+        return
+
     loss_history, loss_neg_history, val_history = train_osr_centralized(
         model,
         train_loader,
@@ -542,7 +783,10 @@ def main():
 
     wall_time_seconds = round(time.perf_counter() - run_start, 3)
     method_saved = _saved_method_label(full_method)
-    known_path_parts = get_known_path_parts(args.dataset, known_classes)
+    if str(args.dataset).lower() == "imagenet" and str(getattr(args, "pool", "") or "").strip():
+        known_path_parts = [f"pool_{str(args.pool).strip()}{str(getattr(args, 'pool_version', '') or '').strip()}".replace(" ", "_")]
+    else:
+        known_path_parts = get_known_path_parts(args.dataset, known_classes)
     hp_parts = _hyperparam_path_parts(args, has_negatives or is_openmix_bank, integration_mode)
     base_dir = (
         Path(args.result_dir)
@@ -570,6 +814,8 @@ def main():
         "model": normalize_model_name(args.model),
         "num_known_classes": k,
         "known_classes": known_classes,
+        "pool": str(getattr(args, "pool", "") or ""),
+        "pool_version": str(getattr(args, "pool_version", "") or ""),
         "epochs": int(args.epochs_classifier),
         "batch_size": int(args.batch_size),
         "cd_lr": float(args.cd_lr),

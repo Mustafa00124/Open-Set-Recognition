@@ -1,0 +1,4 @@
+[build] imagenet -> imagenet_fulltrain_gc32_nv5_a6.pt
+[error] imagenet -> imagenet_fulltrain_gc32_nv5_a6.pt: Torch not compiled with CUDA enabled
+Done. Built 1 bank(s), skipped 0 existing.
+  FAIL imagenet -> imagenet_fulltrain_gc32_nv5_a6.pt: Torch not compiled with CUDA enabled

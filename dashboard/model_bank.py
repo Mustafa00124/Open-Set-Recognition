@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from dashboard.analytics_common import metric_value_for_display
+from dashboard.analytics_common import format_run_cell_mean_std, metric_value_for_display
 
 DASHBOARD_DIR = Path(__file__).resolve().parent
 EVAL_JOBS_DIR = DASHBOARD_DIR / "eval_jobs"
@@ -50,6 +50,54 @@ def _geometry_metric_options_for_spaces(spaces: Iterable[str]) -> list[str]:
             if metric_key and metric_key not in out:
                 out.append(metric_key)
     return out
+
+
+def _geometry_metric_label_map() -> dict[str, dict[str, str]]:
+    try:
+        from geometric import learned_metrics as ga
+    except Exception:
+        return {}
+    return {
+        "penultimate": {k: v for k, v in getattr(ga, "LATENT_SPACE_METRIC_ROWS", ())},
+        "logits": {k: v for k, v in getattr(ga, "LATENT_SPACE_METRIC_ROWS", ())},
+        "classifier": {k: v for k, v in getattr(ga, "CLASSIFIER_SCALAR_ROWS", ())},
+        "dino": {k: v for k, v in getattr(ga, "DINO_METRIC_ROWS", ())},
+        "dino_penultimate": {k: v for k, v in getattr(ga, "DINO_PENULTIMATE_RATIO_ROWS", ())},
+        "circuit": {
+            "gated_pattern_count": "Gated pattern count",
+            "weight_entropy": "Weight entropy",
+        },
+    }
+
+
+def _geometry_metric_category(metric_key: str) -> str:
+    key = str(metric_key)
+    if key.startswith("prototype_") or key.startswith("weight_") or key == "condition_number" or key in {"gated_pattern_count", "weight_entropy"}:
+        return "Circuit / classifier"
+    if key in {"within_class_spread", "within_class_spread_macro", "within_class_spread_by_class"} or "intra" in key or "spread" in key or "density" in key or "intrinsic_dimension" in key:
+        return "Intra-class"
+    if (
+        key.startswith("inter_centroid")
+        or key in {"inter_centroid_distance", "min_centroid_distance", "separation_ratio"}
+        or "neighborhood_purity" in key
+        or "class_margin" in key
+        or "purity_gain" in key
+    ):
+        return "Inter-class"
+    if "isotropy" in key or "participation" in key or "jacobian" in key:
+        return "Intra-class"
+    return "Intra-class"
+
+
+def _geometry_metric_display_label(metric_key: str, spaces: Iterable[str]) -> str:
+    label_map = _geometry_metric_label_map()
+    labels: list[str] = []
+    for space in spaces:
+        label = label_map.get(str(space), {}).get(str(metric_key))
+        if label and label not in labels:
+            labels.append(label)
+    label = labels[0] if labels else str(metric_key)
+    return f"{_geometry_metric_category(str(metric_key))}: {label}"
 
 # Latent PNG section: short markdown per reduction (Model Bank run detail).
 MB_LATENT_REDUCTION_HELP: dict[str, str] = {
@@ -149,6 +197,11 @@ except ImportError:
 _CLI_MODEL_FOLDER_TO_CANONICAL = {
     "vgg16": "VGG16BN",
     "resnet18": "ResNet18Custom",
+    "simplecnnimagenet": "SimpleCNNImageNet",
+    "simplecnn2imagenet": "SimpleCNN2ImageNet",
+    "simplecnn3imagenet": "SimpleCNN3ImageNet",
+    "simplecnn4imagenet": "SimpleCNN4ImageNet",
+    "simplecnn5imagenet": "SimpleCNN5ImageNet",
 }
 
 
@@ -382,15 +435,15 @@ def _import_latent_metrics_geometry_builders(
     Return (geometry_metrics_wide_frame, classifier_geometry_wide_frame, error).
 
     Uses import + reload when helpers are missing so Streamlit reruns pick up an updated
-    geometric.analysis (otherwise sys.modules keeps a stale module and
-    ``from geometric.analysis import classifier_geometry_wide_frame`` fails).
+    geometric.learned_metrics (otherwise sys.modules keeps a stale module and
+    ``from geometric.learned_metrics import classifier_geometry_wide_frame`` fails).
     """
     if project_root is not None:
         root = str(project_root.resolve())
         if root not in sys.path:
             sys.path.insert(0, root)
     try:
-        from geometric import analysis as lmu
+        from geometric import learned_metrics as lmu
     except ImportError as e:
         return None, None, str(e)
     if not (
@@ -405,7 +458,7 @@ def _import_latent_metrics_geometry_builders(
     _cgf = getattr(lmu, "classifier_geometry_wide_frame", None)
     if _ggf is None or _cgf is None:
         return None, None, (
-            "geometric.analysis missing geometry_metrics_wide_frame or classifier_geometry_wide_frame "
+            "geometric.learned_metrics missing geometry_metrics_wide_frame or classifier_geometry_wide_frame "
             f"(module: {getattr(lmu, '__file__', '?')})"
         )
     return _ggf, _cgf, None
@@ -419,7 +472,7 @@ if _ggf_init is not None:
 
 def _lazy_import_geometry_builders(project_root: Path) -> tuple[Any, Any, Optional[str]]:
     """
-    Build geometry DataFrames only if geometric.analysis imports. Ensures project root is on sys.path
+    Build geometry DataFrames only if geometric.learned_metrics imports. Ensures project root is on sys.path
     first (module-level import of model_bank can run before pages add PROJECT_ROOT, leaving globals None).
     """
     return _import_latent_metrics_geometry_builders(project_root)
@@ -703,6 +756,128 @@ def load_seed_metrics(base_dir: Path, seeds: Iterable[int]) -> dict[int, dict[st
         if row:
             out[seed] = row
     return out
+
+
+def _format_mb_factor_value(dim: str, value: Any) -> str:
+    if value is None:
+        return ""
+    if dim in {"cd_lr", "weight_decay", "momentum"}:
+        try:
+            return f"{float(value):.4g}"
+        except (TypeError, ValueError):
+            return str(value)
+    return str(value)
+
+
+def _model_bank_config_rows(run: ModelRun, metrics: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
+    hp = _hp_from_run_for_wall_match(run)
+    rows: list[dict[str, Any]] = []
+    for seed in run.seeds:
+        metric_row = metrics.get(int(seed), {})
+        row = {
+            "dataset": run.dataset,
+            "method": run.path_method,
+            "known_pool": format_known_label(run.known_folder),
+            "model": run.model,
+            "optimizer": run.optimizer,
+            "epochs": run.epochs,
+            "batch_size": hp.get("batch_size"),
+            "cd_lr": hp.get("cd_lr"),
+            "weight_decay": hp.get("weight_decay"),
+            "momentum": hp.get("momentum"),
+            "seed": int(seed),
+        }
+        row.update(metric_row)
+        rows.append(row)
+    return rows
+
+
+def _render_model_bank_config_tables(st_module: Any, run: ModelRun, metrics: dict[int, dict[str, Any]]) -> None:
+    try:
+        import pandas as pd
+    except ImportError:
+        st_module.info("Install pandas to view configuration tables.")
+        return
+    rows = _model_bank_config_rows(run, metrics)
+    if not rows:
+        st_module.info("No result metrics available for configuration tables.")
+        return
+    df = pd.DataFrame(rows)
+    metric_options = [k for k in ("auroc", "oscr", "cs_accuracy", "os_accuracy", "unknown_accuracy", "fpr95") if k in df.columns and df[k].notna().any()]
+    if not metric_options:
+        st_module.info("No supported metric columns found for configuration tables.")
+        return
+    dims = [
+        ("dataset", "Dataset"),
+        ("method", "Method"),
+        ("known_pool", "Known pool"),
+        ("model", "Model"),
+        ("optimizer", "Optimizer"),
+        ("epochs", "Epochs"),
+        ("batch_size", "BS"),
+        ("cd_lr", "LR"),
+        ("weight_decay", "WD"),
+        ("momentum", "Momentum"),
+        ("seed", "Seed"),
+    ]
+    metric_key = st_module.selectbox(
+        "Metric",
+        options=metric_options,
+        key=f"mb_config_table_metric_{hashlib.md5(run.card_id.encode('utf-8')).hexdigest()[:12]}",
+        format_func=lambda k: k.replace("_", " ").upper() if k in {"auroc", "oscr"} else k.replace("_", " ").title(),
+    )
+    c1, c2 = st_module.columns(2)
+    with c1:
+        row_dim = st_module.selectbox(
+            "Rows",
+            options=[d for d, _label in dims],
+            index=10 if len(dims) > 10 else 0,
+            key=f"mb_config_table_row_{hashlib.md5(run.card_id.encode('utf-8')).hexdigest()[:12]}",
+            format_func=lambda d: dict(dims).get(d, d),
+        )
+    with c2:
+        col_candidates = [d for d, _label in dims if d != row_dim]
+        col_dim = st_module.selectbox(
+            "Columns",
+            options=col_candidates,
+            index=0,
+            key=f"mb_config_table_col_{hashlib.md5(run.card_id.encode('utf-8')).hexdigest()[:12]}",
+            format_func=lambda d: dict(dims).get(d, d),
+        )
+    row_label = dict(dims)[row_dim]
+    table_map: dict[tuple[Any, Any], list[float]] = {}
+    for row in rows:
+        val = row.get(metric_key)
+        if val is None or pd.isna(val):
+            continue
+        key = (row.get(row_dim), row.get(col_dim))
+        table_map.setdefault(key, []).append(float(val))
+    row_values = sorted({k[0] for k in table_map}, key=lambda v: _format_mb_factor_value(row_dim, v))
+    col_values = sorted({k[1] for k in table_map}, key=lambda v: _format_mb_factor_value(col_dim, v))
+    out_rows = []
+    numeric_rows = []
+    for rv in row_values:
+        out = {row_label: _format_mb_factor_value(row_dim, rv)}
+        numeric = {row_label: _format_mb_factor_value(row_dim, rv)}
+        for cv in col_values:
+            col_label = _format_mb_factor_value(col_dim, cv)
+            vals = table_map.get((rv, cv), [])
+            if not vals:
+                out[col_label] = "-"
+                numeric[col_label] = None
+                continue
+            ser = pd.Series(vals, dtype=float)
+            mean = float(ser.mean())
+            std = float(ser.std(ddof=0)) if len(ser) > 1 else 0.0
+            out[col_label] = format_run_cell_mean_std(metric_key, mean, std, int(len(ser)))
+            numeric[col_label] = mean
+        out_rows.append(out)
+        numeric_rows.append(numeric)
+    if not out_rows:
+        st_module.info("No table rows matched the selected layout.")
+        return
+    table_df = pd.DataFrame(out_rows)
+    st_module.dataframe(table_df, use_container_width=True, hide_index=True)
 
 
 def _seed_availability_status(run: ModelRun, expected_seed_count: int) -> str:
@@ -1291,6 +1466,10 @@ def render_run_detail(
     else:
         st.info("No **result_json** metrics yet. Run **OSR evaluation** below after a job finishes.")
 
+    st.markdown("### Configuration tables")
+    st.caption("Detailed tables for this selected model/run. Choose any row/column layout for the available seed metrics.")
+    _render_model_bank_config_tables(st, run, metrics)
+
     st.markdown("### Saved run graphs")
     st.caption("Exact saved PNGs for the selected seed. Averaged comparison graphs live on the Results page.")
     _render_mb_saved_run_graphs(st, run, shared_seed)
@@ -1364,7 +1543,7 @@ def render_run_detail(
         if pd is None:
             _missing.append("pandas (install with `pip install pandas` or use the same env as Streamlit)")
         if _ggf is None or _cgf is None:
-            _missing.append("geometric.analysis (needs project root on PYTHONPATH and working torch/numpy/sklearn)")
+            _missing.append("geometric.learned_metrics (needs project root on PYTHONPATH and working torch/numpy/sklearn)")
         _detail = f" Import error: `{_geom_imp_err}`" if _geom_imp_err else ""
         st.warning(
             "Could not build the geometry **tables** in the dashboard (background jobs can still write geometric JSON). "
@@ -1374,7 +1553,7 @@ def render_run_detail(
 
     _render_mb_job_mini_card(st, _rid, "geom", "Geometric job")
     st.caption("**python -m geometric.rerun** -> `geometric/geometric_seed_<seed>.json`")
-    _space_options = list(MB_MODEL_GEOMETRY_SPACES) + ["dino", "dino_penultimate"]
+    _space_options = list(MB_MODEL_GEOMETRY_SPACES)
     _selected_geo_spaces = st.multiselect(
         "Geometric spaces",
         options=_space_options,
@@ -1390,6 +1569,7 @@ def render_run_detail(
         options=_metric_options,
         default=[],
         key=f"mb_geom_metric_keys_{_rid}",
+        format_func=lambda key: _geometry_metric_display_label(str(key), _selected_geo_spaces),
         help="Leave empty to recompute every learned-representation metric in the selected spaces.",
     )
     geom_cli, geom_err = build_geometry_metrics_cli(

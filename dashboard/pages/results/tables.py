@@ -8,33 +8,78 @@ metric extraction, artifact lookup, and LaTeX formatting live in
 
 from dashboard.pages.results import config as _config
 globals().update(vars(_config))
+from dashboard.services.results import cache_compute
 from dashboard.services.results.tables import dataframe_to_latex_table
+
+_LATEX_EXPORT_KEY_COUNTS = {}
+
 
 def bind_context(ctx):
     globals().update(ctx)
 
 
-def _latex_export_button(table_df, caption, key):
+def _styled_bold_cells(styled_table):
+    if styled_table is None or not hasattr(styled_table, "_compute"):
+        return set()
+    try:
+        computed = styled_table._compute()
+        ctx = getattr(computed, "ctx", {}) or {}
+    except Exception:
+        return set()
+    bold_cells = set()
+    for cell, props in ctx.items():
+        for prop, value in props:
+            if str(prop).lower() == "font-weight" and str(value).strip().lower() in {"bold", "700"}:
+                bold_cells.add(cell)
+                break
+    return bold_cells
+
+
+def _latex_export_button(table_df, caption, key, styled_table=None):
     """Render a small per-table LaTeX export button."""
-    latex = dataframe_to_latex_table(table_df, caption=caption)
+    latex = dataframe_to_latex_table(table_df, caption=caption, bold_cells=_styled_bold_cells(styled_table))
     if not latex:
         return
 
-    if st.button("Export LaTeX", key=f"latex_export_{key}"):
+    base_button_key = f"latex_export_{key}"
+    seen_count = _LATEX_EXPORT_KEY_COUNTS.get(base_button_key, 0)
+    _LATEX_EXPORT_KEY_COUNTS[base_button_key] = seen_count + 1
+    unique_suffix = "" if seen_count == 0 else f"_{seen_count}"
+    button_key = f"{base_button_key}{unique_suffix}"
+    text_key = f"latex_text_{key}{unique_suffix}"
+
+    if st.button("Export LaTeX", key=button_key):
         if getattr(st, "dialog", None) is not None:
             @st.dialog("Export LaTeX")
             def _dialog():
                 st.caption(caption)
-                st.text_area("LaTeX", latex, height=360, key=f"latex_text_{key}")
+                st.text_area("LaTeX", latex, height=360, key=text_key)
 
             _dialog()
         else:
-            st.text_area("LaTeX", latex, height=360, key=f"latex_text_{key}")
+            st.text_area("LaTeX", latex, height=360, key=text_key)
 
 
 def _render_table_with_latex(table_df, styled_table, *, caption, key, hide_index=True):
-    _latex_export_button(table_df, caption, key)
-    st.dataframe(styled_table, use_container_width=True, hide_index=hide_index)
+    _latex_export_button(table_df, caption, key, styled_table=styled_table)
+    st.dataframe(styled_table if styled_table is not None else table_df, use_container_width=True, hide_index=hide_index)
+
+
+def _move_columns_first(df, first_cols):
+    """Return df with identifier columns first, preserving all other columns."""
+    if df is None or getattr(df, "empty", False):
+        return df
+    first = [col for col in first_cols if col in df.columns]
+    if not first:
+        return df
+    remaining = [col for col in df.columns if col not in first]
+    return df.loc[:, first + remaining]
+
+
+def _order_table_frames(table_df, numeric_df, *first_cols):
+    ordered_table = _move_columns_first(table_df, first_cols)
+    ordered_numeric = _move_columns_first(numeric_df, first_cols)
+    return ordered_table, ordered_numeric
 
 
 def _column_tab_specs(row_dim, col_dims):
@@ -44,6 +89,23 @@ def _column_tab_specs(row_dim, col_dims):
             specs.append(("Overall", col_dim, True))
         specs.append((col_label, col_dim, False))
     return specs
+
+
+def _select_column_layout(row_dim, col_dims, key_suffix):
+    specs = _column_tab_specs(row_dim, col_dims)
+    labels = [lbl for lbl, _col_dim, _is_overall in specs]
+    selected = st.radio(
+        "Column factor",
+        options=labels,
+        horizontal=True,
+        key=f"large_column_factor_{key_suffix}",
+    )
+    return specs[labels.index(selected)]
+
+
+def _column_tabs(row_dim, col_dims):
+    specs = _column_tab_specs(row_dim, col_dims)
+    return specs, st.tabs([lbl for lbl, _col_dim, _is_overall in specs])
 
 def _pairwise_auroc_value(payload, train_class, test_class):
     if not isinstance(payload, dict):
@@ -134,7 +196,8 @@ def _class_label_for_dataset(dataset, class_id):
     return cls_token
 
 
-def _build_metric_tables(df, metric_key, row_dim, col_dim, *, collapse_dim=None, collapse_label="Overall"):
+def _build_metric_tables(df, metric_key, row_dim, col_dim, *, table_dims=None, collapse_dim=None, collapse_label="Overall"):
+    table_dims = table_dims or TABLE_DIMS
     work = df.copy()
     if metric_key == "wall_time_seconds":
         work = work[work["wall_time_seconds"].notna()].copy()
@@ -144,7 +207,7 @@ def _build_metric_tables(df, metric_key, row_dim, col_dim, *, collapse_dim=None,
         return []
     display_metric_key = _display_metric_key(metric_key)
 
-    context_dims = [d for d, _ in TABLE_DIMS if d not in {row_dim, col_dim}]
+    context_dims = [d for d, _ in table_dims if d not in {row_dim, col_dim}]
     tables = defaultdict(lambda: defaultdict(list))
     for row in work.to_dict("records"):
         context_key = tuple(row.get(dim) for dim in context_dims)
@@ -187,7 +250,8 @@ def _build_metric_tables(df, metric_key, row_dim, col_dim, *, collapse_dim=None,
     return out
 
 
-def _build_variant_metric_tables(df, variant_specs, row_dim, col_dim, *, collapse_dim=None, collapse_label="Overall"):
+def _build_variant_metric_tables(df, variant_specs, row_dim, col_dim, *, table_dims=None, collapse_dim=None, collapse_label="Overall"):
+    table_dims = table_dims or TABLE_DIMS
     work = df.copy()
     keep_rows = pd.Series(False, index=work.index)
     for _disp, mk in variant_specs:
@@ -197,7 +261,7 @@ def _build_variant_metric_tables(df, variant_specs, row_dim, col_dim, *, collaps
     if work.empty:
         return []
 
-    context_dims = [d for d, _ in TABLE_DIMS if d not in {row_dim, col_dim}]
+    context_dims = [d for d, _ in table_dims if d not in {row_dim, col_dim}]
     tables = defaultdict(lambda: defaultdict(lambda: {mk: [] for _, mk in variant_specs}))
     for row in work.to_dict("records"):
         context_key = tuple(row.get(dim) for dim in context_dims)
@@ -249,7 +313,22 @@ def _build_variant_metric_tables(df, variant_specs, row_dim, col_dim, *, collaps
     return out
 
 
-def _render_average_and_extremes_simple(df, metric_key, row_dim, col_dim, style_fn, key_prefix="simple", *, collapse_dim=None, collapse_label="Overall"):
+def _render_average_and_extremes_simple(
+    df,
+    metric_key,
+    row_dim,
+    col_dim,
+    style_fn,
+    key_prefix="simple",
+    *,
+    table_dims=None,
+    collapse_dim=None,
+    collapse_label="Overall",
+    key_suffix_extra="",
+    workspace_key="main_experiments",
+    source_fingerprint_payload=None,
+):
+    table_dims = table_dims or TABLE_DIMS
     work = df.copy()
     value_col = "wall_time_seconds" if metric_key == "wall_time_seconds" else metric_key
     work = work[work[value_col].notna()].copy()
@@ -257,101 +336,79 @@ def _render_average_and_extremes_simple(df, metric_key, row_dim, col_dim, style_
         return
     display_metric_key = _display_metric_key(metric_key)
     row_title = TABLE_DIM_LABELS[row_dim]
-    avg_cells = defaultdict(list)
-    row_order = []
-    col_order = []
-    context_dims = [d for d, _ in TABLE_DIMS if d not in {row_dim, col_dim}]
 
-    def _append_ordered(target, value):
-        if value not in target:
-            target.append(value)
+    def _format_cell(cache_metric_key, mean, std, n):
+        if metric_key == "wall_time_seconds":
+            return _format_wall_time_cell(mean, std, n)
+        return format_run_cell_mean_std(display_metric_key, mean, std, n)
 
-    grouped = defaultdict(lambda: defaultdict(list))
-    for row in work.to_dict("records"):
-        ctx = tuple(row.get(dim) for dim in context_dims)
-        col_val = collapse_label if collapse_dim == col_dim else row.get(col_dim)
-        grouped[ctx][(row.get(row_dim), col_val)].append(row.get(value_col))
+    def _format_extreme_cell(cache_metric_key, vmax, vmin):
+        if metric_key == "wall_time_seconds":
+            return f"{_format_wall_time_cell(vmax, 0.0, 1)} | {_format_wall_time_cell(vmin, 0.0, 1)}"
+        scale = 100.0 if display_metric_key == "auroc" else 1.0
+        return f"{vmax * scale:.2f} | {vmin * scale:.2f}"
 
-    for cell_map in grouped.values():
-        for (row_val, col_val), vals in cell_map.items():
-            vals = [v for v in vals if v is not None and not pd.isna(v)]
-            if not vals:
-                continue
-            rlbl = _format_dim_value(row_dim, row_val)
-            clbl = _format_dim_value(col_dim, col_val)
-            _append_ordered(row_order, rlbl)
-            _append_ordered(col_order, clbl)
-            avg_cells[(rlbl, clbl)].append(float(pd.Series(vals, dtype=float).mean()))
-
-    if not row_order or not col_order:
+    cache_result = cache_compute.get_or_compute_average_table_cache(
+        work,
+        workspace_key=workspace_key,
+        metric_key=metric_key,
+        row_dim=row_dim,
+        col_dim=col_dim,
+        table_dims=table_dims,
+        table_labels=TABLE_DIM_LABELS,
+        format_dim_value=_format_dim_value,
+        formatted_dim_sort_key=_formatted_dim_sort_key,
+        format_cell=_format_cell,
+        format_extreme_cell=_format_extreme_cell,
+        value_getter=(lambda row: row.get(value_col)),
+        collapse_dim=collapse_dim,
+        collapse_label=collapse_label,
+        source_fingerprint_payload=source_fingerprint_payload,
+        register=False,
+    )
+    payload = cache_result.get("payload") or {}
+    if not payload.get("rows"):
         return
-    row_order = sorted(row_order, key=lambda v: _formatted_dim_sort_key(row_dim, v))
-    col_order = sorted(col_order, key=lambda v: _formatted_dim_sort_key(col_dim, v))
 
     st.markdown("### Average Table")
     st.caption("Mean +/- std over table-level means across all matching configuration blocks in this section.")
-    avg_rows = []
-    avg_num_rows = []
-    for rlbl in row_order:
-        row = {row_title: rlbl}
-        num_row = {row_title: rlbl}
-        for clbl in col_order:
-            vals = avg_cells.get((rlbl, clbl), [])
-            if vals:
-                ser = pd.Series(vals, dtype=float)
-                mean = float(ser.mean())
-                std = float(ser.std(ddof=0)) if len(ser) > 1 else 0.0
-                n = int(len(ser))
-                row[clbl] = _format_wall_time_cell(mean, std, n) if metric_key == "wall_time_seconds" else format_run_cell_mean_std(display_metric_key, mean, std, n)
-                num_row[clbl] = mean
-            else:
-                row[clbl] = "-"
-                num_row[clbl] = None
-        avg_rows.append(row)
-        avg_num_rows.append(num_row)
-    avg_df = pd.DataFrame(avg_rows)
-    avg_num_df = pd.DataFrame(avg_num_rows)
+    avg_df = pd.DataFrame(payload.get("rows") or [])
+    avg_num_df = pd.DataFrame(payload.get("numeric_rows") or [])
+    avg_df, avg_num_df = _order_table_frames(avg_df, avg_num_df, row_title)
     _render_table_with_latex(
         avg_df,
         style_fn(avg_df, id_col=row_title, numeric_df=avg_num_df),
         caption=f"Average {metric_key} by {row_title} and {TABLE_DIM_LABELS[col_dim]}",
-        key=f"{key_prefix}_average_{row_dim}_{col_dim}",
+        key=f"{key_prefix}_average_{row_dim}_{col_dim}{key_suffix_extra}",
     )
 
     st.markdown("### Extremes Table")
     st.caption("Cell-wise extremes over table-level means across all matching configuration blocks: max | min.")
-    ex_rows = []
-    ex_num_rows = []
-    scale = 100.0 if display_metric_key == "auroc" else 1.0
-    for rlbl in row_order:
-        row = {row_title: rlbl}
-        num_row = {row_title: rlbl}
-        for clbl in col_order:
-            vals = avg_cells.get((rlbl, clbl), [])
-            if vals:
-                vmax = max(vals)
-                vmin = min(vals)
-                if metric_key == "wall_time_seconds":
-                    row[clbl] = f"{_format_wall_time_cell(vmax, 0.0, 1)} | {_format_wall_time_cell(vmin, 0.0, 1)}"
-                else:
-                    row[clbl] = f"{vmax * scale:.2f} | {vmin * scale:.2f}"
-                num_row[clbl] = vmax if style_fn is _style_bold_max else vmin
-            else:
-                row[clbl] = "-"
-                num_row[clbl] = None
-        ex_rows.append(row)
-        ex_num_rows.append(num_row)
-    ex_df = pd.DataFrame(ex_rows)
-    ex_num_df = pd.DataFrame(ex_num_rows)
+    ex_df = pd.DataFrame(payload.get("extreme_rows") or [])
+    numeric_key = "extreme_numeric_rows_min" if style_fn is _style_bold_min else "extreme_numeric_rows_max"
+    ex_num_df = pd.DataFrame(payload.get(numeric_key) or [])
+    ex_df, ex_num_df = _order_table_frames(ex_df, ex_num_df, row_title)
     _render_table_with_latex(
         ex_df,
         style_fn(ex_df, id_col=row_title, numeric_df=ex_num_df),
         caption=f"Extremes {metric_key} by {row_title} and {TABLE_DIM_LABELS[col_dim]}",
-        key=f"{key_prefix}_extremes_{row_dim}_{col_dim}",
+        key=f"{key_prefix}_extremes_{row_dim}_{col_dim}{key_suffix_extra}",
     )
 
 
-def _render_average_and_extremes_variant(df, row_dim, col_dim, variant_specs, key_prefix="variant", *, collapse_dim=None, collapse_label="Overall"):
+def _render_average_and_extremes_variant(
+    df,
+    row_dim,
+    col_dim,
+    variant_specs,
+    key_prefix="variant",
+    *,
+    table_dims=None,
+    collapse_dim=None,
+    collapse_label="Overall",
+    key_suffix_extra="",
+):
+    table_dims = table_dims or TABLE_DIMS
     work = df.copy()
     keep_rows = pd.Series(False, index=work.index)
     for _disp, mk in variant_specs:
@@ -364,7 +421,7 @@ def _render_average_and_extremes_variant(df, row_dim, col_dim, variant_specs, ke
     avg_cells = defaultdict(list)
     row_order = []
     col_order = []
-    context_dims = [d for d, _ in TABLE_DIMS if d not in {row_dim, col_dim}]
+    context_dims = [d for d, _ in table_dims if d not in {row_dim, col_dim}]
 
     def _append_ordered(target, value):
         if value not in target:
@@ -432,11 +489,12 @@ def _render_average_and_extremes_variant(df, row_dim, col_dim, variant_specs, ke
     if not avg_df.empty:
         avg_df.columns = pd.MultiIndex.from_tuples(avg_df.columns)
         avg_num_df.columns = pd.MultiIndex.from_tuples(avg_num_df.columns)
+        avg_df, avg_num_df = _order_table_frames(avg_df, avg_num_df, (row_title, ""))
     _render_table_with_latex(
         avg_df,
         _style_bold_max(avg_df, id_col=(row_title, ""), numeric_df=avg_num_df),
         caption=f"Average grouped metrics by {row_title} and {TABLE_DIM_LABELS[col_dim]}",
-        key=f"{key_prefix}_average_{row_dim}_{col_dim}",
+        key=f"{key_prefix}_average_{row_dim}_{col_dim}{key_suffix_extra}",
     )
 
     st.markdown("### Extremes Table")
@@ -465,17 +523,22 @@ def _render_average_and_extremes_variant(df, row_dim, col_dim, variant_specs, ke
     if not ex_df.empty:
         ex_df.columns = pd.MultiIndex.from_tuples(ex_df.columns)
         ex_num_df.columns = pd.MultiIndex.from_tuples(ex_num_df.columns)
+        ex_df, ex_num_df = _order_table_frames(ex_df, ex_num_df, (row_title, ""))
     _render_table_with_latex(
         ex_df,
         _style_bold_max(ex_df, id_col=(row_title, ""), numeric_df=ex_num_df),
         caption=f"Extremes grouped metrics by {row_title} and {TABLE_DIM_LABELS[col_dim]}",
-        key=f"{key_prefix}_extremes_{row_dim}_{col_dim}",
+        key=f"{key_prefix}_extremes_{row_dim}_{col_dim}{key_suffix_extra}",
     )
 
 
-def _render_tables(df):
+def _render_tables(df, workspace_key="main_experiments"):
+    global _LATEX_EXPORT_KEY_COUNTS
+    _LATEX_EXPORT_KEY_COUNTS = {}
+    table_dims = _table_dims_for_workspace(workspace_key)
+
     def _aggregate_config_metrics(source_df, metric_keys):
-        cfg_dims = [dim for dim, _ in TABLE_DIMS]
+        cfg_dims = [dim for dim, _ in table_dims]
         keep_cols = cfg_dims + [k for k in metric_keys if k in source_df.columns]
         work = source_df[keep_cols].copy()
         if work.empty:
@@ -484,8 +547,8 @@ def _render_tables(df):
         return agg
 
     def _factor_tabs(key_suffix):
-        row_labels = [lbl for _, lbl in TABLE_DIMS]
-        row_label_to_dim = {lbl: dim for dim, lbl in TABLE_DIMS}
+        row_labels = [lbl for _, lbl in table_dims]
+        row_label_to_dim = {lbl: dim for dim, lbl in table_dims}
         selected_row_label = st.radio(
             "Row factor",
             options=row_labels,
@@ -493,29 +556,28 @@ def _render_tables(df):
             key=f"large_row_factor_{key_suffix}",
         )
         row_dim = row_label_to_dim[selected_row_label]
-        col_dims = [(d, lbl) for d, lbl in TABLE_DIMS if d != row_dim]
+        col_dims = [(d, lbl) for d, lbl in table_dims if d != row_dim]
         return row_dim, col_dims
 
     def _render_simple_metric(metric_key, metric_title, key_suffix, lower_is_better=False, source_df=None):
         metric_df = source_df if source_df is not None else df
         row_dim, col_dims = _factor_tabs(key_suffix)
-        tab_specs = _column_tab_specs(row_dim, col_dims)
-        col_tabs = st.tabs([lbl for lbl, _, _ in tab_specs])
+        value_col = "wall_time_seconds" if metric_key == "wall_time_seconds" else metric_key
+        if value_col in metric_df.columns:
+            metric_source_df = metric_df[metric_df[value_col].notna()].copy()
+        else:
+            metric_source_df = metric_df.iloc[0:0].copy()
+        tab_specs, col_tabs = _column_tabs(row_dim, col_dims)
         style_fn = _style_bold_min if lower_is_better else _style_bold_max
         for idx, (tab_label, col_dim, is_overall) in enumerate(tab_specs):
             with col_tabs[idx]:
+                tab_key_suffix = f"_{'overall' if is_overall else col_dim}"
                 if is_overall:
                     st.caption(f"{metric_title}: overall average across all datasets.")
                 else:
                     st.caption(f"{metric_title}: rows = {TABLE_DIM_LABELS[row_dim].lower()}, columns = {TABLE_DIM_LABELS[col_dim].lower()}.")
-                tables = _build_metric_tables(
-                    metric_df,
-                    metric_key,
-                    row_dim,
-                    col_dim,
-                    collapse_dim=col_dim if is_overall else None,
-                )
-                if not tables:
+                value_col = "wall_time_seconds" if metric_key == "wall_time_seconds" else metric_key
+                if value_col not in metric_df.columns or metric_df[value_col].dropna().empty:
                     st.info("No rows matched the current filters for this layout.")
                     continue
                 _render_average_and_extremes_simple(
@@ -525,39 +587,24 @@ def _render_tables(df):
                     col_dim,
                     style_fn,
                     key_suffix,
+                    table_dims=table_dims,
                     collapse_dim=col_dim if is_overall else None,
+                    key_suffix_extra=tab_key_suffix,
+                    workspace_key=workspace_key,
                 )
-                st.markdown("### Detailed Configuration Tables")
-                st.caption("Configuration-specific tables for the current filters (one block per configuration context).")
-                for table_idx, (ctx_map, table_df, numeric_df) in enumerate(tables):
-                    header = _context_header(ctx_map)
-                    st.markdown(header)
-                    _render_table_with_latex(
-                        table_df,
-                        style_fn(table_df, id_col=TABLE_DIM_LABELS[row_dim], numeric_df=numeric_df),
-                        caption=f"{metric_title}: {header}",
-                        key=f"{key_suffix}_detail_{col_dim}_{table_idx}",
-                    )
 
     def _render_variant_metric(variant_specs, metric_title, key_suffix):
         row_dim, col_dims = _factor_tabs(key_suffix)
-        tab_specs = _column_tab_specs(row_dim, col_dims)
-        col_tabs = st.tabs([lbl for lbl, _, _ in tab_specs])
+        tab_specs, col_tabs = _column_tabs(row_dim, col_dims)
         for idx, (tab_label, col_dim, is_overall) in enumerate(tab_specs):
             with col_tabs[idx]:
+                tab_key_suffix = f"_{'overall' if is_overall else col_dim}"
                 sublabels = " / ".join(disp for disp, _mk in variant_specs)
                 if is_overall:
                     st.caption(f"{metric_title}: overall average across all datasets ({sublabels}).")
                 else:
                     st.caption(f"{metric_title}: grouped columns ({sublabels}).")
-                tables = _build_variant_metric_tables(
-                    df,
-                    variant_specs,
-                    row_dim,
-                    col_dim,
-                    collapse_dim=col_dim if is_overall else None,
-                )
-                if not tables:
+                if not any(mk in df.columns and df[mk].notna().any() for _disp, mk in variant_specs):
                     st.info("No rows matched the current filters for this layout.")
                     continue
                 _render_average_and_extremes_variant(
@@ -566,19 +613,10 @@ def _render_tables(df):
                     col_dim,
                     variant_specs,
                     key_suffix,
+                    table_dims=table_dims,
                     collapse_dim=col_dim if is_overall else None,
+                    key_suffix_extra=tab_key_suffix,
                 )
-                st.markdown("### Detailed Configuration Tables")
-                st.caption("Configuration-specific tables for the current filters (one block per configuration context).")
-                for table_idx, (ctx_map, table_df, numeric_df) in enumerate(tables):
-                    header = _context_header(ctx_map)
-                    st.markdown(header)
-                    _render_table_with_latex(
-                        table_df,
-                        _style_bold_max(table_df, id_col=(TABLE_DIM_LABELS[row_dim], ""), numeric_df=numeric_df),
-                        caption=f"{metric_title}: {header}",
-                        key=f"{key_suffix}_detail_{col_dim}_{table_idx}",
-                    )
 
     def _render_posthoc_auroc(metric_title="AUROC (%)", pairwise_classes=None):
         selected_scores = [s for s in POSTHOC_SCORE_NAMES if st.session_state.get(f"res_large_knownness_score_{s}", POSTHOC_SCORE_DEFAULTS.get(s, True))]
@@ -588,7 +626,7 @@ def _render_tables(df):
         selected_score_labels = [POSTHOC_SCORE_LABELS[s] for s in selected_scores]
 
         dims = []
-        for dim_spec in TABLE_DIMS:
+        for dim_spec in table_dims:
             if dim_spec[0] in {"optimizer", "optimizer_display"}:
                 dims.append(("knownness_score", "Knownness Score"))
             dims.append(dim_spec)
@@ -603,8 +641,7 @@ def _render_tables(df):
         )
         row_dim = row_label_to_dim[selected_row_label]
         col_dims = [(d, lbl) for d, lbl in dims if d != row_dim]
-        tab_specs = _column_tab_specs(row_dim, col_dims)
-        col_tabs = st.tabs([lbl for lbl, _, _ in tab_specs])
+        tab_specs, col_tabs = _column_tabs(row_dim, col_dims)
 
         def _score_value(row, score_name):
             if pairwise_classes is not None:
@@ -679,6 +716,63 @@ def _render_tables(df):
                 out.append((ctx_map, pd.DataFrame(rows_out), pd.DataFrame(num_rows)))
             return out, split
 
+        def _render_cached_posthoc_summary(score_df, active_dims, row_dim, col_dim, key_scope, *, collapse_dim=None):
+            row_title = labels[row_dim]
+            score_names_token = "-".join(selected_scores)
+            pairwise_token = ""
+            if pairwise_classes is not None:
+                pairwise_token = f"_train_{pairwise_classes[0]}_test_{pairwise_classes[1]}"
+            cache_metric_key = f"posthoc_auroc_{score_names_token}{pairwise_token}"
+
+            def _format_cell(_metric_key, mean, std, n):
+                return format_run_cell_mean_std("auroc", mean, std, n)
+
+            def _format_extreme(_metric_key, vmax, vmin):
+                return f"{vmax * 100.0:.2f} | {vmin * 100.0:.2f}"
+
+            cache_result = cache_compute.get_or_compute_average_table_cache(
+                score_df,
+                workspace_key=workspace_key,
+                metric_key=cache_metric_key,
+                row_dim=row_dim,
+                col_dim=col_dim,
+                table_dims=active_dims,
+                table_labels=labels,
+                format_dim_value=_format_dim_value,
+                formatted_dim_sort_key=_formatted_dim_sort_key,
+                format_cell=_format_cell,
+                format_extreme_cell=_format_extreme,
+                value_getter=(lambda row: row.get("posthoc_auroc")),
+                collapse_dim=collapse_dim,
+                register=False,
+            )
+            payload = cache_result.get("payload") or {}
+            if not payload.get("rows"):
+                st.info("No rows available for this layout.")
+                return
+            st.markdown("### Average Table")
+            st.caption("Mean +/- std over table-level means across all matching configuration blocks in this section.")
+            avg_df = pd.DataFrame(payload.get("rows") or [])
+            avg_num_df = pd.DataFrame(payload.get("numeric_rows") or [])
+            avg_df, avg_num_df = _order_table_frames(avg_df, avg_num_df, row_title)
+            _render_table_with_latex(
+                avg_df,
+                _style_bold_max(avg_df, id_col=row_title, numeric_df=avg_num_df),
+                caption=f"Average {metric_title} by {row_title} and {labels[col_dim]}",
+                key=f"posthoc_average_{key_scope}_{row_dim}_{col_dim}",
+            )
+            st.markdown("### Extremes Table")
+            st.caption("Cell-wise extremes over table-level means across all matching configuration blocks: max | min.")
+            ex_df = pd.DataFrame(payload.get("extreme_rows") or [])
+            ex_num_df = pd.DataFrame(payload.get("extreme_numeric_rows_max") or [])
+            ex_df, ex_num_df = _order_table_frames(ex_df, ex_num_df, row_title)
+            _render_table_with_latex(
+                ex_df,
+                _style_bold_max(ex_df, id_col=row_title, numeric_df=ex_num_df),
+                caption=f"Extremes {metric_title} by {row_title} and {labels[col_dim]}",
+                key=f"posthoc_extremes_{key_scope}_{row_dim}_{col_dim}",
+            )
+
         def _ctx_header(ctx_map):
             return " | ".join(
                 f"{labels[dim]}={_format_dim_value(dim, value)}"
@@ -733,6 +827,7 @@ def _render_tables(df):
                 avg_num_rows.append(num_row)
             avg_df = pd.DataFrame(avg_rows)
             avg_num_df = pd.DataFrame(avg_num_rows)
+            avg_df, avg_num_df = _order_table_frames(avg_df, avg_num_df, row_title)
             _render_table_with_latex(
                 avg_df,
                 _style_bold_max(avg_df, id_col=row_title, numeric_df=avg_num_df),
@@ -761,6 +856,7 @@ def _render_tables(df):
                 ex_num_rows.append(num_row)
             ex_df = pd.DataFrame(ex_rows)
             ex_num_df = pd.DataFrame(ex_num_rows)
+            ex_df, ex_num_df = _order_table_frames(ex_df, ex_num_df, row_title)
             _render_table_with_latex(
                 ex_df,
                 _style_bold_max(ex_df, id_col=row_title, numeric_df=ex_num_df),
@@ -771,7 +867,7 @@ def _render_tables(df):
         for idx, (tab_label, col_dim, is_overall) in enumerate(tab_specs):
             with col_tabs[idx]:
                 tab_key_scope = f"tab{idx}_{'overall' if is_overall else 'by'}"
-                tables, split = _build(row_dim, col_dim, collapse_dim=col_dim if is_overall else None)
+                score_df, split = _build_score_df(col_dim)
                 if split:
                     st.caption(f"{metric_title} is split by post-hoc Knownness Score: {score_list_txt}.")
                 else:
@@ -779,21 +875,18 @@ def _render_tables(df):
                         st.caption(f"{metric_title} shown here is the overall average of selected Knownness Scores across all datasets: {score_list_txt}.")
                     else:
                         st.caption(f"{metric_title} shown here is the average of selected Knownness Scores: {score_list_txt}.")
-                if not tables:
+                if score_df.empty:
                     st.error("No rows matched this layout. The selected result JSONs may be missing required post-hoc knownness fields.")
                     continue
-                _render_summary_tables(tables, tab_key_scope)
-                st.markdown("### Detailed Configuration Tables")
-                st.caption("Configuration-specific tables for the current filters (one block per configuration context).")
-                for table_idx, (ctx_map, table_df, numeric_df) in enumerate(tables):
-                    header = _ctx_header(ctx_map)
-                    st.markdown(header)
-                    _render_table_with_latex(
-                        table_df,
-                        _style_bold_max(table_df, id_col=labels[row_dim], numeric_df=numeric_df),
-                        caption=f"{metric_title}: {header}",
-                        key=f"posthoc_detail_{tab_key_scope}_{row_dim}_{col_dim}_{table_idx}",
-                    )
+                active_dims = list(dims) if split else [d for d in dims if d[0] != "knownness_score"]
+                _render_cached_posthoc_summary(
+                    score_df,
+                    active_dims,
+                    row_dim,
+                    col_dim,
+                    tab_key_scope,
+                    collapse_dim=col_dim if is_overall else None,
+                )
 
     def _render_factor_variation():
         metric_options = {
@@ -821,10 +914,10 @@ def _render_tables(df):
             return row.get(dim)
 
         def _signature_without_factor(dim, row):
-            return tuple((k, row.get(k)) for k in cfg_df.columns if k in dict(TABLE_DIMS) and k != dim)
+            return tuple((k, row.get(k)) for k in cfg_df.columns if k in dict(table_dims) and k != dim)
 
-        factor_tabs = st.tabs([lbl for _, lbl in TABLE_DIMS])
-        for ti, (factor_dim, factor_label) in enumerate(TABLE_DIMS):
+        factor_tabs = st.tabs([lbl for _, lbl in table_dims])
+        for ti, (factor_dim, factor_label) in enumerate(table_dims):
             with factor_tabs[ti]:
                 level_metric = defaultdict(dict)
                 for _, row in cfg_df.iterrows():
@@ -893,8 +986,8 @@ def _render_tables(df):
             st.info("No rows available for AUROC / CS accuracy relationship analysis.")
             return
 
-        row_labels = [lbl for _, lbl in TABLE_DIMS]
-        row_label_to_dim = {lbl: dim for dim, lbl in TABLE_DIMS}
+        row_labels = [lbl for _, lbl in table_dims]
+        row_label_to_dim = {lbl: dim for dim, lbl in table_dims}
         selected_row_label = st.radio(
             "Row factor",
             options=row_labels,
@@ -902,9 +995,8 @@ def _render_tables(df):
             horizontal=True,
         )
         row_dim = row_label_to_dim[selected_row_label]
-        col_dims = [(d, lbl) for d, lbl in TABLE_DIMS if d != row_dim]
-        tab_specs = _column_tab_specs(row_dim, col_dims)
-        col_tabs = st.tabs([lbl for lbl, _, _ in tab_specs])
+        col_dims = [(d, lbl) for d, lbl in table_dims if d != row_dim]
+        tab_specs, col_tabs = _column_tabs(row_dim, col_dims)
 
         def _rho_cell(x: pd.Series, y: pd.Series):
             sub = pd.DataFrame({"x": pd.to_numeric(x, errors="coerce"), "y": pd.to_numeric(y, errors="coerce")}).dropna()
@@ -937,7 +1029,7 @@ def _render_tables(df):
 
         for ti, (tab_label, col_dim, is_overall) in enumerate(tab_specs):
             with col_tabs[ti]:
-                context_dims = [d for d, _ in TABLE_DIMS if d not in {row_dim, col_dim}]
+                context_dims = [d for d, _ in table_dims if d not in {row_dim, col_dim}]
                 table_map = defaultdict(lambda: defaultdict(list))
                 for _, row in cfg_df.iterrows():
                     key = tuple(row.get(dim) for dim in context_dims)
@@ -977,7 +1069,7 @@ def _render_tables(df):
                 rel_df = pd.DataFrame(rows_out)
                 if rel_df.empty:
                     st.info("No relationship rows available.")
-                    return
+                    continue
                 _render_table_with_latex(
                     rel_df,
                     rel_df,
@@ -989,7 +1081,7 @@ def _render_tables(df):
                 inv_df = pd.DataFrame(inv_rows_out)
                 if inv_df.empty:
                     st.info("No inversion rows available.")
-                    return
+                    continue
                 _render_table_with_latex(
                     inv_df,
                     _style_bold_min(inv_df, id_col=selected_row_label),
@@ -1093,7 +1185,7 @@ def _render_tables(df):
     elif selected_table_category == "Factor variation":
         _render_factor_variation()
     elif selected_table_category == "Geometric Analysis":
-        _render_geometry_analysis(df)
+        _render_geometry_analysis(df, workspace_key=workspace_key)
     elif selected_table_category == "Target Relationships":
         _render_target_relationships()
     else:

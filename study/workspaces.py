@@ -65,8 +65,9 @@ WORKSPACE_CONFIGS = {
         "result_scan_dir": RESULT_SCAN_NEGATIVE,
         "extra_result_roots": [RESULT_ROOT_NEGATIVE_LARGE, "results/negative_ablation"],
         "available_methods": NEGATIVE_ABLATION_METHODS,
-        "default_methods": ["n_shuffle"],
-        "default_neg_integration": NEGATIVE_INTEGRATION_MODES,
+        "default_methods": ["Basic", "n_shuffle"],
+        "method_alias_to_ablation": {"Basic": "none"},
+        "default_neg_integration": ["kplus1"],
     },
     "positive_ablation": {
         "label": "Pos Ablation",
@@ -74,7 +75,8 @@ WORKSPACE_CONFIGS = {
         "result_scan_dir": RESULT_SCAN_POSITIVE,
         "extra_result_roots": [RESULT_ROOT_POSITIVE_LARGE, "results/positive_ablation"],
         "available_methods": POSITIVE_ABLATION_METHODS,
-        "default_methods": ["p_original", "pos", "p_duplicate"],
+        "default_methods": ["Basic", "p_legacy", "p_ra", "p_duplicate"],
+        "method_alias_to_ablation": {"Basic": "none"},
     },
 }
 

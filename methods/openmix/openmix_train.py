@@ -37,6 +37,7 @@ from methods.openmix.openmix import grabcut, flip_for_openset
 
 
 def norm_params_for_dataset(dataset_name: str):
+    """Return the normalization mean and standard deviation for a dataset."""
     d = (dataset_name or "cifar10").lower()
     if d == "cifar10-100":
         d = "cifar10"
@@ -48,25 +49,31 @@ def norm_params_for_dataset(dataset_name: str):
         return (0.5, 0.5, 0.5), (0.5, 0.5, 0.5)
     if d == "tiny-imagenet":
         return (0.4802, 0.4481, 0.3975), (0.2302, 0.2265, 0.2262)
+    if d == "imagenet":
+        return (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
     return (0.5, 0.5, 0.5), (0.5, 0.5, 0.5)
 
 
 def _is_mnist_family_dataset(dataset_name: str) -> bool:
+    """Return whether a dataset uses the MNIST-family negative-bank path."""
     return str(dataset_name or "").lower() in {"mnist", "mnist-emnist", "emnist", "fashion-mnist"}
 
 
 def _norm_views(mean, std, device):
+    """Create broadcastable normalization tensors on the requested device."""
     m = torch.tensor(mean, device=device, dtype=torch.float32).view(1, -1, 1, 1)
     s = torch.tensor(std, device=device, dtype=torch.float32).view(1, -1, 1, 1)
     return m, s
 
 
 def denormalize_batch(x, mean, std):
+    """Convert a normalized image batch back to pixel space."""
     m, s = _norm_views(mean, std, x.device)
     return (x * s + m).clamp(0, 1)
 
 
 def normalize_batch(x, mean, std):
+    """Normalize a pixel-space image batch using dataset statistics."""
     m, s = _norm_views(mean, std, x.device)
     return (x - m) / s
 
@@ -305,6 +312,7 @@ def save_openmix_sample_images_from_comp(
     root.mkdir(parents=True, exist_ok=True)
 
     def _save_tensor_folder(name, t, limit, normalize=True):
+        """Write a bounded set of tensors into one named sample-image folder."""
         if t is None or t.numel() == 0:
             return
         sub = root / name
@@ -626,13 +634,23 @@ def build_per_sample_full_negative_bank_cube(
     return torch.cat([om, mls], dim=0), torch.cat([om_valid, mls_valid], dim=0)
 
 
-def build_custom_openmix_batch_from_bank(X, y, sample_indices, bank, device=None, active_aug_indices=None, valid_mask=None):
+def build_custom_openmix_batch_from_bank(
+    X,
+    y,
+    sample_indices,
+    bank,
+    device=None,
+    active_aug_indices=None,
+    valid_mask=None,
+    active_aug_groups=None,
+):
     """
     Training-time batch builder for method openmix_bank.
 
-    Concatenate originals with one negative per sample: uniform over selected aug types (see active_aug_indices),
-    then uniform over V stored stochastic versions. A provided valid_mask is metadata only: False entries mean
-    fallback gray/noise content was stored for that aug/version slot, but the slot remains trainable/selectable.
+    Concatenate originals with one negative per sample: uniform over selected aug groups, uniform within the
+    selected group, then uniform over V stored stochastic versions. If active_aug_groups is not provided, each
+    active_aug_indices entry is treated as its own group. A provided valid_mask is metadata only: False entries
+    mean fallback gray/noise content was stored for that aug/version slot, but the slot remains trainable/selectable.
 
     Label layout (CrossEntropyLoss, out_dim = k+1):
       - Rows 0..B-1: known class targets y+1  (logit indices 1..k; 0 reserved for unknown).
@@ -659,14 +677,27 @@ def build_custom_openmix_batch_from_bank(X, y, sample_indices, bank, device=None
     if n_aug < 1:
         raise ValueError(f"bank expected at least one augmentation type on dim 1, got {n_aug}")
     use_gpu_bank = bank.device.type == device.type and bank.device == device
-    if active_aug_indices is None:
-        pool_cpu = torch.arange(n_aug, dtype=torch.long)
+    if active_aug_groups is not None:
+        groups_cpu = []
+        for group in active_aug_groups:
+            g = torch.as_tensor(group, dtype=torch.long).flatten()
+            if g.numel() < 1:
+                raise ValueError("active_aug_groups must not contain empty groups")
+            if (g < 0).any() or (g >= n_aug).any():
+                raise ValueError(f"active_aug_groups entries must be within [0, {n_aug})")
+            groups_cpu.append(g)
+        if not groups_cpu:
+            raise ValueError("active_aug_groups must be non-empty")
     else:
-        pool_cpu = torch.as_tensor(active_aug_indices, dtype=torch.long)
+        if active_aug_indices is None:
+            pool_cpu = torch.arange(n_aug, dtype=torch.long)
+        else:
+            pool_cpu = torch.as_tensor(active_aug_indices, dtype=torch.long)
         if pool_cpu.numel() < 1:
             raise ValueError("active_aug_indices must be non-empty")
         if (pool_cpu < 0).any() or (pool_cpu >= n_aug).any():
             raise ValueError(f"active_aug_indices must be within [0, {n_aug})")
+        groups_cpu = [pool_cpu[i : i + 1] for i in range(pool_cpu.numel())]
     if valid_mask is not None:
         valid_cpu = valid_mask if valid_mask.device.type == "cpu" else valid_mask.detach().cpu()
         if valid_cpu.shape != bank.shape[:3]:
@@ -678,8 +709,13 @@ def build_custom_openmix_batch_from_bank(X, y, sample_indices, bank, device=None
     idx_cpu = sample_indices.detach().cpu().to(dtype=torch.long).view(B)
     if idx_cpu.max() >= bank.size(0) or idx_cpu.min() < 0:
         raise IndexError("sample_indices out of range for openmix negative bank")
-    aug_pos = torch.randint(0, pool_cpu.numel(), (B,), dtype=torch.long)
-    aug_cpu = pool_cpu[aug_pos]
+    group_pos = torch.randint(0, len(groups_cpu), (B,), dtype=torch.long)
+    aug_cpu = torch.empty(B, dtype=torch.long)
+    for group_idx, group in enumerate(groups_cpu):
+        mask = group_pos == group_idx
+        count = int(mask.sum().item())
+        if count:
+            aug_cpu[mask] = group[torch.randint(0, group.numel(), (count,), dtype=torch.long)]
     ver_cpu = torch.randint(0, V, (B,), dtype=torch.long)
 
     if use_gpu_bank:
@@ -716,6 +752,8 @@ def precompute_openmix_negative_bank(
     num_stochastic_versions=None,
     grid_size=2,
     perm_path=str(NEG_BANK_ROOT / "permutations.pt"),
+    bank_dtype="float32",
+    dense_bank_row_indices=False,
 ):
     """
     Build [N, 6, V, C, H, W] plus [N, 6, V] validity mask: per training index — OpenMixup, OpenCutout,
@@ -727,12 +765,45 @@ def precompute_openmix_negative_bank(
     if num_stochastic_versions is None:
         num_stochastic_versions = OPENMIX_BANK_DEFAULT_STOCHASTIC_VERSIONS
     V = int(num_stochastic_versions)
+    dtype_key = str(bank_dtype or "float32").strip().lower()
+    dtype_map = {
+        "float32": torch.float32,
+        "fp32": torch.float32,
+        "float": torch.float32,
+        "float16": torch.float16,
+        "fp16": torch.float16,
+        "half": torch.float16,
+    }
+    if dtype_key not in dtype_map:
+        raise ValueError(f"Unsupported bank_dtype {bank_dtype!r}; expected float32 or float16")
+    storage_dtype = dtype_map[dtype_key]
 
     n = len(train_dataset)
     if n == 0:
         raise ValueError("empty train dataset for openmix negative bank")
-    rows = []
-    valid_rows = []
+    dense_bank = None
+    dense_valid_mask = None
+    dense_sample_ids = None
+    source_row_indices = None
+    source_sample_ids = list(getattr(train_dataset, "sample_ids", []) or [])
+    if dense_bank_row_indices:
+        raw_indices = getattr(train_dataset, "dataidxs", None)
+        if raw_indices is None:
+            raise ValueError("dense_bank_row_indices=True requires train_dataset.dataidxs")
+        source_row_indices = torch.as_tensor(raw_indices, dtype=torch.long)
+        if source_row_indices.numel() != n:
+            raise ValueError(
+                f"dense_bank_row_indices=True requires one row index per sample; got "
+                f"{source_row_indices.numel()} indices for {n} samples"
+            )
+        if int(source_row_indices.min().item()) < 0:
+            raise ValueError("dense_bank_row_indices=True requires non-negative row indices")
+        dense_n = int(source_row_indices.max().item()) + 1
+        if len(source_sample_ids) == n:
+            dense_sample_ids = [None] * dense_n
+    else:
+        rows = []
+        valid_rows = []
     iterator = range(n)
     if show_progress:
         iterator = tqdm(iterator, desc="OpenMix negative bank")
@@ -757,20 +828,51 @@ def precompute_openmix_negative_bank(
             grid_size=int(grid_size),
             perm_path=str(perm_path),
         )
-        rows.append(cube)
-        valid_rows.append(valid)
-    bank = torch.stack(rows, dim=0)
-    valid_mask = torch.stack(valid_rows, dim=0)
+        cube_cpu = cube.to(dtype=storage_dtype, device="cpu")
+        valid_cpu = valid.to(device="cpu")
+        if dense_bank_row_indices:
+            row_idx = int(source_row_indices[i].item())
+            if dense_bank is None:
+                dense_bank = torch.zeros(
+                    (dense_n, *cube_cpu.shape),
+                    dtype=storage_dtype,
+                    device="cpu",
+                )
+                dense_valid_mask = torch.zeros(
+                    (dense_n, *valid_cpu.shape),
+                    dtype=torch.bool,
+                    device="cpu",
+                )
+            dense_bank[row_idx] = cube_cpu
+            dense_valid_mask[row_idx] = valid_cpu
+            if dense_sample_ids is not None:
+                dense_sample_ids[row_idx] = source_sample_ids[i]
+        else:
+            rows.append(cube_cpu)
+            valid_rows.append(valid_cpu)
+    if dense_bank_row_indices:
+        bank = dense_bank
+        valid_mask = dense_valid_mask
+        sample_ids = dense_sample_ids
+        bank_indexing = "canonical_train"
+    else:
+        bank = torch.stack(rows, dim=0)
+        valid_mask = torch.stack(valid_rows, dim=0)
+        sample_ids = source_sample_ids if len(source_sample_ids) == n else None
+        bank_indexing = "global_train"
     aug_names = MNIST_OPENMIX_BANK_AUG_NAMES if _is_mnist_family_dataset(dataset_name) else OPENMIX_BANK_AUG_NAMES
     payload = {
         "bank": bank,
         "valid_mask": valid_mask,
         "dataset": str(dataset_name),
-        "num_samples": int(n),
-        "bank_indexing": "global_train",
+        "num_samples": int(bank.size(0)),
+        "num_source_samples": int(n),
+        "bank_indexing": bank_indexing,
+        "sample_ids": sample_ids,
         "max_grabcut": int(max_grabcut),
         "num_stochastic_versions": V,
         "num_aug_types": int(bank.size(1)),
+        "bank_dtype": str(bank.dtype).replace("torch.", ""),
         "aug_names": list(aug_names[: int(bank.size(1))]),
         "grid_size": int(grid_size),
         "permutation_path": str(perm_path),

@@ -47,7 +47,23 @@ def _resolve_circuit_analysis_path(path_method, dataset, known_folder, model, op
 
 
 def _load_large_runs(workspace_key: str):
-    return results_loading.load_large_runs(
+    df, roots, _metadata = results_loading.load_large_runs_snapshot(
+        workspace_key,
+        project_root=PROJECT_ROOT,
+        workspace_configs=LARGE_WORKSPACE_CONFIGS,
+    )
+    return df, roots
+
+
+def _load_large_runs_snapshot_metadata(workspace_key: str):
+    return results_loading.load_large_runs_snapshot_metadata(
+        workspace_key,
+        project_root=PROJECT_ROOT,
+    )
+
+
+def _refresh_large_runs_snapshot(workspace_key: str):
+    return results_loading.refresh_large_runs_snapshot(
         workspace_key,
         project_root=PROJECT_ROOT,
         workspace_configs=LARGE_WORKSPACE_CONFIGS,
@@ -58,6 +74,36 @@ def _load_large_runs(workspace_key: str):
         display_method=_display_method,
         pool_variant_label=_pool_variant_label,
     )
+
+
+def _format_snapshot_timestamp(value):
+    text = str(value or "").strip()
+    if not text:
+        return "unknown"
+    return text.replace("T", " ").replace("+00:00", " UTC")
+
+
+def _render_results_snapshot_controls(workspace_key: str):
+    metadata = _load_large_runs_snapshot_metadata(workspace_key)
+    with st.sidebar:
+        st.caption("Results snapshot")
+        if metadata:
+            st.caption(
+                f"Last refreshed: {_format_snapshot_timestamp(metadata.get('generated_at'))} | "
+                f"rows: {metadata.get('row_count', 0)}"
+            )
+            latest = metadata.get("latest_source_mtime")
+            if latest:
+                st.caption(f"Latest result in snapshot: {_format_snapshot_timestamp(latest)}")
+        else:
+            st.warning("No Results snapshot cache found. Refresh once to load this workspace.")
+        if st.button("Refresh Results Snapshot", key=f"refresh_results_snapshot_{workspace_key}", type="primary"):
+            with st.spinner("Scanning result JSONs and writing Results snapshot..."):
+                _refresh_large_runs_snapshot(workspace_key)
+            st.success("Results snapshot refreshed.")
+            st.rerun()
+        st.divider()
+    return metadata
 
 
 def _select_large_workspace():

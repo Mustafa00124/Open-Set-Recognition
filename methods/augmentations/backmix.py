@@ -1,3 +1,5 @@
+"""BackMix dataset wrapper with learned segmentation masks for augmentation."""
+
 import os
 import time
 import torch
@@ -10,6 +12,7 @@ from torchvision import transforms
 
 class BMixDataset(data.Dataset):
     def __init__(self, src_ds):
+        """Wrap a source dataset and initialize its running segmentation bank."""
         self.aug = transforms.Compose([transforms.RandomHorizontalFlip(), transforms.RandomCrop(size = 32, padding = int(32*0.125))])
         self.resize_crop = transforms.Compose([transforms.Resize(32), transforms.CenterCrop(32)])
         self.totensor = transforms.Compose([transforms.ToTensor(), transforms.Normalize((0.5, 0.5, 0.5), (0.25, 0.25, 0.25))])
@@ -22,14 +25,17 @@ class BMixDataset(data.Dataset):
     
     
     def __len__(self, ):
+        """Return the number of source examples."""
         return len(self.ds)
     
     
     def init_segbank(self, h, w):
+        """Initialize one neutral segmentation mask per source example."""
         self.seg_bank = torch.ones([len(self.ds), h, w])*0.5
 
 
     def soft_seg(self, idx, seg_mask):
+        """Update an example's stored mask with an exponential moving average."""
         _, h, w = seg_mask.shape
         if self.seg_bank is None:
             self.init_segbank(h, w)
@@ -37,6 +43,7 @@ class BMixDataset(data.Dataset):
     
     
     def mask_random(self, defined_size): 
+        """Choose a random bounding box of the requested size within a 32px image."""
         h, w = defined_size[1], defined_size[0]
         bbox_y1 = np.random.randint(0, 32-h)
         bbox_x1 = np.random.randint(0, 32-w)
@@ -46,10 +53,12 @@ class BMixDataset(data.Dataset):
 
 
     def __getitem__(self, idx):        
+        """Return the transformed image, label, and a generated mixing mask."""
         img, lb, _ = self.ds[idx]
         img = self.resize_crop(img)
         
         def mask_highestK(seg_map, ratio, is_rand = False, interpolate = True):
+            """Build a mask from the most salient or sampled segmentation locations."""
             
             prob_map = seg_map.view(-1)
             prob_map /= prob_map.sum()

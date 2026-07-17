@@ -2,11 +2,9 @@
 Central definitions for grouped known-class layouts used in saved result paths.
 
 Grouped presets save under ``<dataset>/<N_known>/<variantX>/`` (no ``Known_*`` segment).
-Class indices are stored in result JSON ``known_classes``. Legacy trees may still use
-``<N_known>/<variantX>/<Known_i_j_...>/``; readers try the new path first, then legacy.
-
-This module now focuses on class-name labels and path helpers. Legacy grouped
-known-class presets live in ``study.known_presets``.
+Class indices are stored in result JSON ``known_classes``. This module focuses
+on class-name labels and canonical path helpers; grouped preset definitions
+live in ``study.known_presets``.
 """
 
 from pathlib import Path
@@ -20,6 +18,11 @@ from study.known_presets import (
     iter_grouped_known_layouts,
     resolve_grouped_known_token,
 )
+
+try:
+    from dataloading.imagenet_manifest import imagenet_class_names
+except Exception:
+    imagenet_class_names = None
 
 
 
@@ -230,6 +233,10 @@ def describe_class_name(dataset: str, class_id: int) -> str:
         if 0 <= cls < len(CIFAR100_CLASS_NAMES):
             return CIFAR100_CLASS_NAMES[cls]
         return str(cls)
+    if dataset_key == "imagenet" and imagenet_class_names is not None:
+        if cls == 8:
+            return "Trench Coat / Poncho"
+        return imagenet_class_names("v500").get(cls, str(cls))
     names = DATASET_CLASS_NAMES.get(dataset_key, {})
     return names.get(cls, str(cls))
 
@@ -248,32 +255,14 @@ def get_known_path_parts(dataset: str, known_classes: Iterable[int]) -> List[str
         return ["Known_110"]
     if dataset_key in ("mnist+emnist", "mnist-emnist") and len(known_classes) == 36:
         return ["Known_36"]
+    if dataset_key == "imagenet" and known_classes == list(range(10)):
+        return ["pool_v1000"]
     known_folder = "Known_" + "_".join(str(c) for c in known_classes)
     layout = get_grouped_known_layout(dataset, known_classes)
     if layout is None:
         return [known_folder]
     count_folder, variant = layout
     return [count_folder, variant]
-
-
-def iter_known_rel_paths_for_results(dataset: str, known_classes: Iterable[int]) -> List[str]:
-    """
-    Relative paths under <dataset>/ when resolving saved runs (new layout first, then legacy).
-
-    Legacy grouped runs used ``N_known/variantX/Known_i_j_...``; readers should try
-    ``iter_known_rel_paths_for_results`` in order until a file is found.
-    """
-    kc = [int(c) for c in known_classes]
-    primary = "/".join(get_known_path_parts(dataset, kc))
-    layout = get_grouped_known_layout(dataset, kc)
-    if layout is None:
-        return [primary]
-    known_leaf = "Known_" + "_".join(str(c) for c in kc)
-    cf, var = layout
-    legacy = f"{cf}/{var}/{known_leaf}"
-    if legacy == primary:
-        return [primary]
-    return [primary, legacy]
 
 
 def describe_known_classes(dataset: str, known_classes: Iterable[int]) -> str:

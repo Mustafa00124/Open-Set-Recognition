@@ -86,7 +86,7 @@ def large_results_source_fingerprint(df):
     return _stable_json_hash({"cache_version": LARGE_POOL_INSIGHT_CACHE_VERSION, "rows": rows})
 
 
-def large_pool_insight_cache_key(workspace_key, filter_signature, table_type, target=None, effect=None):
+def large_pool_insight_cache_key(workspace_key, filter_signature, table_type, target=None, effect=None, params=None):
     return _stable_json_hash(
         {
             "cache_version": LARGE_POOL_INSIGHT_CACHE_VERSION,
@@ -95,6 +95,7 @@ def large_pool_insight_cache_key(workspace_key, filter_signature, table_type, ta
             "table_type": table_type,
             "target": target,
             "effect": effect,
+            "params": _json_safe_value(params or {}),
         }
     )
 
@@ -139,6 +140,7 @@ def save_large_pool_insight_cache(cache_key, metadata, payload, source_paths=Non
             "table_type": metadata.get("table_type") if isinstance(metadata, dict) else None,
             "target": metadata.get("target") if isinstance(metadata, dict) else None,
             "effect": metadata.get("effect") if isinstance(metadata, dict) else None,
+            "params": metadata.get("params") if isinstance(metadata, dict) else None,
             "filter_signature": metadata.get("filter_signature") if isinstance(metadata, dict) else None,
         },
         workspace_key=metadata.get("workspace_key", "main_experiments") if isinstance(metadata, dict) else "main_experiments",
@@ -146,7 +148,7 @@ def save_large_pool_insight_cache(cache_key, metadata, payload, source_paths=Non
     return path
 
 
-def _large_pool_cache_metadata(workspace_key, filter_signature, source_fingerprint, table_type, target=None, effect=None):
+def _large_pool_cache_metadata(workspace_key, filter_signature, source_fingerprint, table_type, target=None, effect=None, params=None):
     return {
         "cache_version": LARGE_POOL_INSIGHT_CACHE_VERSION,
         "workspace_key": workspace_key,
@@ -154,6 +156,7 @@ def _large_pool_cache_metadata(workspace_key, filter_signature, source_fingerpri
         "table_type": table_type,
         "target": target,
         "effect": effect,
+        "params": _json_safe_value(params or {}),
         "source_fingerprint": source_fingerprint,
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -167,7 +170,9 @@ def _get_or_compute_large_pool_cache(
     compute_fn,
     target=None,
     effect=None,
+    params=None,
     source_paths=None,
+    force_recompute=False,
 ):
     cache_key = large_pool_insight_cache_key(
         workspace_key=workspace_key,
@@ -175,8 +180,9 @@ def _get_or_compute_large_pool_cache(
         table_type=table_type,
         target=target,
         effect=effect,
+        params=params,
     )
-    cached = load_large_pool_insight_cache(cache_key, source_fingerprint)
+    cached = None if force_recompute else load_large_pool_insight_cache(cache_key, source_fingerprint)
     if cached is not None:
         return cached.get("payload") or {}, True
     payload = compute_fn()
@@ -187,6 +193,7 @@ def _get_or_compute_large_pool_cache(
         table_type=table_type,
         target=target,
         effect=effect,
+        params=params,
     )
     save_large_pool_insight_cache(cache_key, metadata, payload, source_paths=source_paths)
     return payload, False

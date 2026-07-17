@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from geometric import analysis as _geometry
+from geometric import learned_metrics as _geometry
 
 
 def load_metrics_payload(path: Path) -> dict[str, Any] | None:

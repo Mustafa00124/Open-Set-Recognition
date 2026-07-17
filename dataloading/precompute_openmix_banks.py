@@ -25,8 +25,10 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 import torch
+from argparse import Namespace
 
 from dataloading.dataloader import get_osr_centralized_loaders, num_classes_total_for_dataset
+from dataloading.imagenet_manifest import IMAGENET_KNOWN_CLASSES
 
 from methods.openmix.openmix_train import precompute_openmix_negative_bank
 
@@ -75,8 +77,13 @@ def precompute_one(
     perm_path: Path,
     train_bs: int,
     out_path: Path,
+    bank_dtype: str,
 ) -> dict:
-    k_all = list(range(num_classes_total_for_dataset(dataset)))
+    is_imagenet = str(dataset).strip().lower() == "imagenet"
+    k_all = list(IMAGENET_KNOWN_CLASSES) if is_imagenet else list(range(num_classes_total_for_dataset(dataset)))
+    loader_args = None
+    if is_imagenet:
+        loader_args = Namespace(pool="canonical", pool_version="canonical", device=str(device), num_workers=0)
     det_loader, _, _ = get_osr_centralized_loaders(
         dataset,
         datadir,
@@ -85,7 +92,7 @@ def precompute_one(
         test_bs=256,
         drop_last=False,
         positive_aug="none",
-        args=None,
+        args=loader_args,
     )
     return precompute_openmix_negative_bank(
         det_loader.dataset,
@@ -96,6 +103,8 @@ def precompute_one(
         num_stochastic_versions=int(nv),
         grid_size=int(grid_size),
         perm_path=str(perm_path.resolve()),
+        bank_dtype=str(bank_dtype),
+        dense_bank_row_indices=is_imagenet,
     )
 
 
@@ -116,6 +125,7 @@ def write_bank_summary_markdown(dataset: str, out_path: Path, payload: dict) -> 
         f"- Samples: {int(payload.get('num_samples', 0))}",
         f"- Aug types: {int(payload.get('num_aug_types', 0))}",
         f"- Versions per type: {int(payload.get('num_stochastic_versions', 0))}",
+        f"- Bank dtype: `{payload.get('bank_dtype', 'unknown')}`",
         f"- Grid size: {int(payload.get('grid_size', 0))}",
         f"- Max GrabCut: {int(payload.get('max_grabcut', 0))}",
         "",
@@ -176,6 +186,7 @@ def main() -> None:
     p.add_argument("--grid-size", type=int, default=2)
     p.add_argument("--permutation-path", type=str, default=str(PROJECT_ROOT / "data" / "openmix_neg_banks" / "permutations.pt"))
     p.add_argument("--batch-size", type=int, default=64)
+    p.add_argument("--bank-dtype", type=str, default="float32", choices=["float32", "float16"], help="Storage dtype for saved bank tensors.")
     p.add_argument("--force", action="store_true", help="Rebuild even if the output file exists.")
     args = p.parse_args()
 
@@ -215,6 +226,7 @@ def main() -> None:
                 perm_path,
                 args.batch_size,
                 write_path,
+                args.bank_dtype,
             )
             write_bank_summary_markdown(ds, write_path, payload)
         except Exception as e:

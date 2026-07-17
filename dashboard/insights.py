@@ -1833,7 +1833,7 @@ GEOMETRY_METRIC_LABELS = {
     "local_participation_ratio": "Local participation ratio",
     "inter_centroid_distance": "Inter-centroid distance",
     "min_centroid_distance": "Min centroid distance",
-    "within_class_spread": "Within-class spread",
+    "within_class_spread": "Global intra-class spread",
     "separation_ratio": "Separation ratio",
     "local_isotropy": "Local isotropy",
     "coverage": "Coverage",

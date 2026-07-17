@@ -287,7 +287,7 @@ def queue_uses_pool_terms(config):
     if not config or not isinstance(config, dict):
         return False
     dataset = str(config.get("dataset", "")).strip().lower()
-    if dataset in {"cifar10-100", "mnist-emnist", "cifar10+cifar100", "tiny-imagenet"}:
+    if dataset in {"cifar10-100", "mnist-emnist", "cifar10+cifar100", "tiny-imagenet", "imagenet"}:
         return True
     return any((str(config.get("pool") or "").strip(), str(config.get("pool_version") or "").strip(), int(safe_int(config.get("max_train_samples_per_known_class")) or 0) > 0))
 
@@ -301,6 +301,8 @@ def queue_pool_sidebar_label(config):
 
 def queue_pool_variant_sidebar_label(config):
     version = str((config or {}).get("pool_version") or "").strip()
+    if version.lower() in {"v1000", "v500"}:
+        return version
     max_per_class = int(safe_int((config or {}).get("max_train_samples_per_known_class")) or 0)
     return "Low sample" if version == "2" or max_per_class > 0 else "Standard"
 

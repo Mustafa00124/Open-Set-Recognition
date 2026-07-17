@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -61,6 +62,122 @@ DEFAULT_LOAD_ALL_METRIC_KEYS = (
     "unknown_accuracy_evt",
 )
 
+RESULTS_SNAPSHOT_VERSION = "large_results_snapshot_v1"
+
+
+def _safe_workspace_token(workspace_key: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", str(workspace_key or "default")).strip("_") or "default"
+
+
+def snapshot_cache_dir(project_root: Path) -> Path:
+    return Path(project_root) / "dashboard" / "cache" / "results" / "snapshots"
+
+
+def snapshot_cache_paths(project_root: Path, workspace_key: str) -> tuple[Path, Path]:
+    token = _safe_workspace_token(workspace_key)
+    root = snapshot_cache_dir(project_root)
+    return root / f"{token}.pkl", root / f"{token}.metadata.json"
+
+
+def load_large_runs_snapshot(workspace_key: str, *, project_root: Path, workspace_configs: dict):
+    """Load the manually refreshed Results snapshot without scanning source JSONs."""
+    data_path, metadata_path = snapshot_cache_paths(project_root, workspace_key)
+    roots = resolve_large_roots(workspace_key, workspace_configs, project_root)
+    if not data_path.is_file() or not metadata_path.is_file():
+        return pd.DataFrame(), roots, None
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        if metadata.get("version") != RESULTS_SNAPSHOT_VERSION:
+            return pd.DataFrame(), roots, None
+        df = pd.read_pickle(data_path)
+    except Exception:
+        return pd.DataFrame(), roots, None
+    if not isinstance(df, pd.DataFrame):
+        return pd.DataFrame(), roots, None
+    df.attrs["results_snapshot_generated_at"] = metadata.get("generated_at")
+    df.attrs["results_snapshot_cache_key"] = metadata.get("snapshot_cache_key") or metadata.get("generated_at")
+    return df, roots, metadata
+
+
+def load_large_runs_snapshot_metadata(workspace_key: str, *, project_root: Path):
+    """Read snapshot metadata only. This is intentionally constant-time and does not inspect sources."""
+    _data_path, metadata_path = snapshot_cache_paths(project_root, workspace_key)
+    if not metadata_path.is_file():
+        return None
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if metadata.get("version") != RESULTS_SNAPSHOT_VERSION:
+        return None
+    return metadata
+
+
+def _source_summary_for_snapshot(df: pd.DataFrame) -> dict:
+    source_paths = []
+    if isinstance(df, pd.DataFrame) and "json_path" in df.columns:
+        source_paths = [str(p) for p in df["json_path"].dropna().tolist()]
+    latest_path = None
+    latest_mtime = None
+    for path_text in source_paths:
+        try:
+            path = Path(path_text)
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        if latest_mtime is None or mtime > latest_mtime:
+            latest_mtime = mtime
+            latest_path = str(path)
+    return {
+        "source_json_count": len(source_paths),
+        "latest_source_path": latest_path,
+        "latest_source_mtime": (
+            datetime.fromtimestamp(latest_mtime, timezone.utc).isoformat() if latest_mtime is not None else None
+        ),
+    }
+
+
+def refresh_large_runs_snapshot(
+    workspace_key: str,
+    *,
+    project_root: Path,
+    workspace_configs: dict,
+    metric_specs,
+    posthoc_metric_keys,
+    canonical_model_name=None,
+    display_model=None,
+    display_method=None,
+    pool_variant_label=None,
+):
+    """Rebuild and save the Results snapshot. This is the only path that scans source JSONs."""
+    df, roots = load_large_runs(
+        workspace_key,
+        project_root=project_root,
+        workspace_configs=workspace_configs,
+        metric_specs=metric_specs,
+        posthoc_metric_keys=posthoc_metric_keys,
+        canonical_model_name=canonical_model_name,
+        display_model=display_model,
+        display_method=display_method,
+        pool_variant_label=pool_variant_label or default_pool_variant_label,
+    )
+    data_path, metadata_path = snapshot_cache_paths(project_root, workspace_key)
+    data_path.parent.mkdir(parents=True, exist_ok=True)
+    metadata = {
+        "version": RESULTS_SNAPSHOT_VERSION,
+        "workspace_key": str(workspace_key),
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "row_count": int(len(df)),
+        "roots": [str(Path(root)) for root in roots],
+        **_source_summary_for_snapshot(df),
+    }
+    metadata["snapshot_cache_key"] = f"{RESULTS_SNAPSHOT_VERSION}:{workspace_key}:{metadata['generated_at']}"
+    df.attrs["results_snapshot_generated_at"] = metadata["generated_at"]
+    df.attrs["results_snapshot_cache_key"] = metadata["snapshot_cache_key"]
+    df.to_pickle(data_path)
+    metadata_path.write_text(json.dumps(metadata, indent=2, sort_keys=True), encoding="utf-8")
+    return df, roots, metadata
+
 
 def safe_float(value):
     try:
@@ -92,7 +209,7 @@ def resolve_large_roots(workspace_key: str, workspace_configs: dict, project_roo
 
 def parse_pool_folder_token(known_folder):
     token = str(known_folder or "").replace("\\", "/").split("/", 1)[0]
-    m = re.match(r"^pool_(Full|[A-Ma-m])([1-9]\d*)$", token)
+    m = re.match(r"^pool_(Full|[A-Za-z])((?:v)?[1-9]\d*)$", token, flags=re.IGNORECASE)
     if not m:
         return None, None
     pool_base = m.group(1)

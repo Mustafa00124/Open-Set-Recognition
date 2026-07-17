@@ -34,13 +34,13 @@ if str(PROJECT_ROOT) in sys.path:
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from dataloading.dataloader import get_osr_centralized_loaders
-from geometric import analysis as ga
+from geometric import learned_metrics as ga
 from main import _find_result_root_for_run_dir, _parse_saved_run_parts, build_model
 
 
 SECTION_METRICS = {
     "penultimate": [k for k, _ in ga.LATENT_SPACE_METRIC_ROWS],
-    "logits": [k for k, _ in ga.LATENT_SPACE_METRIC_ROWS],
+    "logits": [k for k, _ in ga.LATENT_SPACE_METRIC_ROWS if k != "jacobian_effective_rank"],
     "classifier": [k for k, _ in ga.CLASSIFIER_SCALAR_ROWS],
     "circuit": ["gated_pattern_count", "weight_entropy"],
     "dino": [k for k, _ in getattr(ga, "DINO_METRIC_ROWS", ())],
@@ -95,6 +95,31 @@ def _normalize_spaces(spaces: list[str] | None) -> list[str]:
         return ["penultimate", "logits", "classifier", "circuit"]
     valid = [s for s in flat if s in SECTION_METRICS]
     return valid or ["penultimate", "logits", "classifier", "circuit"]
+
+
+def _needs_jacobian_metric(spaces: list[str], metric_keys: list[str] | None) -> bool:
+    if "penultimate" not in spaces:
+        return False
+    metric_set = {str(m).strip() for m in (metric_keys or []) if str(m).strip()}
+    return not metric_set or "jacobian_effective_rank" in metric_set
+
+
+def _collect_known_inputs(loader, device, known_classes, max_samples: int) -> torch.Tensor | None:
+    known_set = set(int(c) for c in known_classes)
+    samples: list[torch.Tensor] = []
+    limit = max(0, int(max_samples))
+    if limit <= 0:
+        return None
+    for X, y in loader:
+        y_np = y.numpy() if hasattr(y, "numpy") else np.array(y)
+        keep = [i for i, lbl in enumerate(y_np) if int(lbl) in known_set]
+        for idx in keep:
+            samples.append(X[idx].detach().cpu())
+            if len(samples) >= limit:
+                return torch.stack(samples, dim=0).to(device)
+    if not samples:
+        return None
+    return torch.stack(samples, dim=0).to(device)
 
 
 def _filter_payload(payload: dict, spaces: list[str], metric_keys: list[str] | None) -> dict:
@@ -214,12 +239,27 @@ def _compute_geometric_for_seed(run_dir: Path, seed: int, args) -> Path | None:
         args=args,
     )
     dino_feats = dino_types = dino_labels = None
-    if any(space in selected_spaces for space in ("dino", "dino_penultimate")):
+    needs_dino_for_penultimate_gain = (
+        "penultimate" in selected_spaces
+        and (
+            not args.metric
+            or "neighborhood_purity_gain_over_dino_k10" in set(args.metric or [])
+        )
+    )
+    if any(space in selected_spaces for space in ("dino", "dino_penultimate")) or needs_dino_for_penultimate_gain:
         dino_feats, dino_types, dino_labels = ga.collect_dino_embeddings(
             test_loader,
             device,
             dataset,
             known_classes,
+        )
+    jacobian_inputs = None
+    if _needs_jacobian_metric(selected_spaces, args.metric):
+        jacobian_inputs = _collect_known_inputs(
+            test_loader,
+            device,
+            known_classes,
+            max_samples=args.jacobian_max_samples,
         )
     full_payload = ga.compute_metrics_dict(
         feats,
@@ -230,6 +270,10 @@ def _compute_geometric_for_seed(run_dir: Path, seed: int, args) -> Path | None:
         dino_feats=dino_feats,
         dino_types=dino_types,
         dino_labels=dino_labels,
+        jacobian_inputs=jacobian_inputs,
+        jacobian_n_dirs=args.jacobian_n_dirs,
+        jacobian_max_samples=args.jacobian_max_samples,
+        jacobian_seed=seed,
     )
 
     filtered = _filter_payload(full_payload, selected_spaces, args.metric)
@@ -246,6 +290,8 @@ def _compute_geometric_for_seed(run_dir: Path, seed: int, args) -> Path | None:
             "known_classes": known_classes,
             "spaces": selected_spaces,
             "metrics": list(args.metric or []),
+            "jacobian_n_dirs": int(args.jacobian_n_dirs),
+            "jacobian_max_samples": int(args.jacobian_max_samples),
         }
     }
     out_payload.update(filtered)
@@ -279,6 +325,8 @@ def main() -> int:
     )
     parser.add_argument("--datadir", type=str, default="./data")
     parser.add_argument("--device", type=str, default="cuda:0" if torch.cuda.is_available() else "cpu")
+    parser.add_argument("--jacobian_n_dirs", type=int, default=16, help="Random input directions per sample for Jacobian effective rank.")
+    parser.add_argument("--jacobian_max_samples", type=int, default=8, help="Known test samples used for Jacobian effective rank.")
     args = parser.parse_args()
 
     run_dir = args.run_dir.resolve()

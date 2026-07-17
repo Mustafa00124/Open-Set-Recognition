@@ -17,6 +17,9 @@ ENV/
 .ipynb_checkpoints/
 .cursor/
 .dashboard_cache/
+.tmp_analysis/
+.tmp_pycache/
+.tmp_pycache_verify/
 .DS_Store
 Thumbs.db
 

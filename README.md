@@ -40,12 +40,19 @@ The analysis then asks whether any trends remain stable across these settings:
 - `methods/` - training methods, negative sample generation, and posthoc methods.
 - `models/` - CNN, VGG, and ResNet model definitions.
 - `eval/` - evaluation logic and batch re-evaluation utilities.
-- `geometric/` - geometric analysis, metric calculation, migration helpers, and utility scripts.
+- `geometric/` - geometric analysis, metric calculation, and utility scripts.
 - `geometric/metrics/` - metric families such as diversity, latent geometry, classifier geometry, DINO geometry, combined metrics, and circuit analysis.
 - `geometric/utils/` - supporting geometric workflows such as latent visualization and custom diversity training.
-- `experiments/` - experiment helpers and class-pool layout utilities.
+- `scripts/` - manual data-preparation and post-evaluation utilities; see `scripts/README.md` for the task-oriented layout.
+- `study/` - workspace definitions, class-pool layouts, and experiment-study helpers.
 - `results/` - saved model/evaluation outputs from normal OSR runs.
 - `geometry_results/` - saved geometric and diversity analysis outputs.
+
+For architecture, workflows, artifact layouts, methods, compatibility notes,
+and development guidance, see the [documentation guide](docs/README.md).
+Agents and automated contributors should start with the documentation guide,
+then read [Architecture](docs/ARCHITECTURE.md) and
+[Development](docs/DEVELOPMENT.md) before making changes.
 
 ## Training Experiments
 

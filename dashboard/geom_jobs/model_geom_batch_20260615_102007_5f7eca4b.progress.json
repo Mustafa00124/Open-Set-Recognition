@@ -1,0 +1,158 @@
+{
+  "status": "running",
+  "started_at": "2026-06-15T10:20:08Z",
+  "updated_at": "2026-06-15T10:20:08Z",
+  "total": 624,
+  "completed": 0,
+  "failed": 13,
+  "current_index": 14,
+  "current_label": "cifar10-100 | combined | SimpleCNN4 | sgd | epochs 100 | known pool_D2 | batch_size_64 \u2192 lr_0.05 \u2192 weight_decay_0 \u2192 dropout_0 \u2192 label_smoothing_0 \u2192 sampling_mode_uniform \u2192 use_batchnorm_1 \u2192 momentum_0.9 \u2192 grid_size_2 \u2192 neg_integration_kplus1 \u2192 bank_active_0-1-2-3",
+  "spaces": [
+    "penultimate",
+    "classifier"
+  ],
+  "metrics": [
+    "Select all"
+  ],
+  "items": [
+    {
+      "index": 1,
+      "label": "cifar10-100 | combined | SimpleCNN4 | sgd | epochs 100 | known pool_A1 | batch_size_64 \u2192 lr_0.05 \u2192 weight_decay_0 \u2192 dropout_0 \u2192 label_smoothing_0 \u2192 sampling_mode_uniform \u2192 use_batchnorm_1 \u2192 momentum_0.9 \u2192 grid_size_2 \u2192 neg_integration_kplus1 \u2192 bank_active_0-1-2-3",
+      "run_dir": "H:\\OpenSetRecognition_By_Siddiqui\\results\\main_experiments\\large\\combined\\cifar10-100\\pool_A1\\SimpleCNN4\\sgd\\epochs_100\\hparams\\batch_size_64\\lr_0.05\\weight_decay_0\\dropout_0\\label_smoothing_0\\sampling_mode_uniform\\use_batchnorm_1\\momentum_0.9\\grid_size_2\\neg_integration_kplus1\\bank_active_0-1-2-3",
+      "status": "failed",
+      "started_at": "2026-06-15T10:20:08Z",
+      "finished_at": "2026-06-15T10:20:08Z",
+      "returncode": null,
+      "error": "'charmap' codec can't encode character '\\u2192' in position 97: character maps to <undefined>"
+    },
+    {
+      "index": 2,
+      "label": "cifar10-100 | combined | SimpleCNN4 | sgd | epochs 100 | known pool_A2 | batch_size_64 \u2192 lr_0.05 \u2192 weight_decay_0 \u2192 dropout_0 \u2192 label_smoothing_0 \u2192 sampling_mode_uniform \u2192 use_batchnorm_1 \u2192 momentum_0.9 \u2192 grid_size_2 \u2192 neg_integration_kplus1 \u2192 bank_active_0-1-2-3",
+      "run_dir": "H:\\OpenSetRecognition_By_Siddiqui\\results\\main_experiments\\large\\combined\\cifar10-100\\pool_A2\\SimpleCNN4\\sgd\\epochs_100\\hparams\\batch_size_64\\lr_0.05\\weight_decay_0\\dropout_0\\label_smoothing_0\\sampling_mode_uniform\\use_batchnorm_1\\momentum_0.9\\grid_size_2\\neg_integration_kplus1\\bank_active_0-1-2-3",
+      "status": "failed",
+      "started_at": "2026-06-15T10:20:08Z",
+      "finished_at": "2026-06-15T10:20:08Z",
+      "returncode": null,
+      "error": "'charmap' codec can't encode character '\\u2192' in position 97: character maps to <undefined>"
+    },
+    {
+      "index": 3,
+      "label": "cifar10-100 | combined | SimpleCNN4 | sgd | epochs 100 | known pool_A3 | batch_size_64 \u2192 lr_0.05 \u2192 weight_decay_0 \u2192 dropout_0 \u2192 label_smoothing_0 \u2192 sampling_mode_uniform \u2192 use_batchnorm_1 \u2192 momentum_0.9 \u2192 grid_size_2 \u2192 neg_integration_kplus1 \u2192 bank_active_0-1-2-3",
+      "run_dir": "H:\\OpenSetRecognition_By_Siddiqui\\results\\main_experiments\\large\\combined\\cifar10-100\\pool_A3\\SimpleCNN4\\sgd\\epochs_100\\hparams\\batch_size_64\\lr_0.05\\weight_decay_0\\dropout_0\\label_smoothing_0\\sampling_mode_uniform\\use_batchnorm_1\\momentum_0.9\\grid_size_2\\neg_integration_kplus1\\bank_active_0-1-2-3",
+      "status": "failed",
+      "started_at": "2026-06-15T10:20:08Z",
+      "finished_at": "2026-06-15T10:20:08Z",
+      "returncode": null,
+      "error": "'charmap' codec can't encode character '\\u2192' in position 97: character maps to <undefined>"
+    },
+    {
+      "index": 4,
+      "label": "cifar10-100 | combined | SimpleCNN4 | sgd | epochs 100 | known pool_A4 | batch_size_64 \u2192 lr_0.05 \u2192 weight_decay_0 \u2192 dropout_0 \u2192 label_smoothing_0 \u2192 sampling_mode_uniform \u2192 use_batchnorm_1 \u2192 momentum_0.9 \u2192 grid_size_2 \u2192 neg_integration_kplus1 \u2192 bank_active_0-1-2-3",
+      "run_dir": "H:\\OpenSetRecognition_By_Siddiqui\\results\\main_experiments\\large\\combined\\cifar10-100\\pool_A4\\SimpleCNN4\\sgd\\epochs_100\\hparams\\batch_size_64\\lr_0.05\\weight_decay_0\\dropout_0\\label_smoothing_0\\sampling_mode_uniform\\use_batchnorm_1\\momentum_0.9\\grid_size_2\\neg_integration_kplus1\\bank_active_0-1-2-3",
+      "status": "failed",
+      "started_at": "2026-06-15T10:20:08Z",
+      "finished_at": "2026-06-15T10:20:08Z",
+      "returncode": null,
+      "error": "'charmap' codec can't encode character '\\u2192' in position 97: character maps to <undefined>"
+    },
+    {
+      "index": 5,
+      "label": "cifar10-100 | combined | SimpleCNN4 | sgd | epochs 100 | known pool_B1 | batch_size_64 \u2192 lr_0.05 \u2192 weight_decay_0 \u2192 dropout_0 \u2192 label_smoothing_0 \u2192 sampling_mode_uniform \u2192 use_batchnorm_1 \u2192 momentum_0.9 \u2192 grid_size_2 \u2192 neg_integration_kplus1 \u2192 bank_active_0-1-2-3",
+      "run_dir": "H:\\OpenSetRecognition_By_Siddiqui\\results\\main_experiments\\large\\combined\\cifar10-100\\pool_B1\\SimpleCNN4\\sgd\\epochs_100\\hparams\\batch_size_64\\lr_0.05\\weight_decay_0\\dropout_0\\label_smoothing_0\\sampling_mode_uniform\\use_batchnorm_1\\momentum_0.9\\grid_size_2\\neg_integration_kplus1\\bank_active_0-1-2-3",
+      "status": "failed",
+      "started_at": "2026-06-15T10:20:08Z",
+      "finished_at": "2026-06-15T10:20:08Z",
+      "returncode": null,
+      "error": "'charmap' codec can't encode character '\\u2192' in position 97: character maps to <undefined>"
+    },
+    {
+      "index": 6,
+      "label": "cifar10-100 | combined | SimpleCNN4 | sgd | epochs 100 | known pool_B2 | batch_size_64 \u2192 lr_0.05 \u2192 weight_decay_0 \u2192 dropout_0 \u2192 label_smoothing_0 \u2192 sampling_mode_uniform \u2192 use_batchnorm_1 \u2192 momentum_0.9 \u2192 grid_size_2 \u2192 neg_integration_kplus1 \u2192 bank_active_0-1-2-3",
+      "run_dir": "H:\\OpenSetRecognition_By_Siddiqui\\results\\main_experiments\\large\\combined\\cifar10-100\\pool_B2\\SimpleCNN4\\sgd\\epochs_100\\hparams\\batch_size_64\\lr_0.05\\weight_decay_0\\dropout_0\\label_smoothing_0\\sampling_mode_uniform\\use_batchnorm_1\\momentum_0.9\\grid_size_2\\neg_integration_kplus1\\bank_active_0-1-2-3",
+      "status": "failed",
+      "started_at": "2026-06-15T10:20:08Z",
+      "finished_at": "2026-06-15T10:20:08Z",
+      "returncode": null,
+      "error": "'charmap' codec can't encode character '\\u2192' in position 97: character maps to <undefined>"
+    },
+    {
+      "index": 7,
+      "label": "cifar10-100 | combined | SimpleCNN4 | sgd | epochs 100 | known pool_B3 | batch_size_64 \u2192 lr_0.05 \u2192 weight_decay_0 \u2192 dropout_0 \u2192 label_smoothing_0 \u2192 sampling_mode_uniform \u2192 use_batchnorm_1 \u2192 momentum_0.9 \u2192 grid_size_2 \u2192 neg_integration_kplus1 \u2192 bank_active_0-1-2-3",
+      "run_dir": "H:\\OpenSetRecognition_By_Siddiqui\\results\\main_experiments\\large\\combined\\cifar10-100\\pool_B3\\SimpleCNN4\\sgd\\epochs_100\\hparams\\batch_size_64\\lr_0.05\\weight_decay_0\\dropout_0\\label_smoothing_0\\sampling_mode_uniform\\use_batchnorm_1\\momentum_0.9\\grid_size_2\\neg_integration_kplus1\\bank_active_0-1-2-3",
+      "status": "failed",
+      "started_at": "2026-06-15T10:20:08Z",
+      "finished_at": "2026-06-15T10:20:08Z",
+      "returncode": null,
+      "error": "'charmap' codec can't encode character '\\u2192' in position 97: character maps to <undefined>"
+    },
+    {
+      "index": 8,
+      "label": "cifar10-100 | combined | SimpleCNN4 | sgd | epochs 100 | known pool_B4 | batch_size_64 \u2192 lr_0.05 \u2192 weight_decay_0 \u2192 dropout_0 \u2192 label_smoothing_0 \u2192 sampling_mode_uniform \u2192 use_batchnorm_1 \u2192 momentum_0.9 \u2192 grid_size_2 \u2192 neg_integration_kplus1 \u2192 bank_active_0-1-2-3",
+      "run_dir": "H:\\OpenSetRecognition_By_Siddiqui\\results\\main_experiments\\large\\combined\\cifar10-100\\pool_B4\\SimpleCNN4\\sgd\\epochs_100\\hparams\\batch_size_64\\lr_0.05\\weight_decay_0\\dropout_0\\label_smoothing_0\\sampling_mode_uniform\\use_batchnorm_1\\momentum_0.9\\grid_size_2\\neg_integration_kplus1\\bank_active_0-1-2-3",
+      "status": "failed",
+      "started_at": "2026-06-15T10:20:08Z",
+      "finished_at": "2026-06-15T10:20:08Z",
+      "returncode": null,
+      "error": "'charmap' codec can't encode character '\\u2192' in position 97: character maps to <undefined>"
+    },
+    {
+      "index": 9,
+      "label": "cifar10-100 | combined | SimpleCNN4 | sgd | epochs 100 | known pool_C1 | batch_size_64 \u2192 lr_0.05 \u2192 weight_decay_0 \u2192 dropout_0 \u2192 label_smoothing_0 \u2192 sampling_mode_uniform \u2192 use_batchnorm_1 \u2192 momentum_0.9 \u2192 grid_size_2 \u2192 neg_integration_kplus1 \u2192 bank_active_0-1-2-3",
+      "run_dir": "H:\\OpenSetRecognition_By_Siddiqui\\results\\main_experiments\\large\\combined\\cifar10-100\\pool_C1\\SimpleCNN4\\sgd\\epochs_100\\hparams\\batch_size_64\\lr_0.05\\weight_decay_0\\dropout_0\\label_smoothing_0\\sampling_mode_uniform\\use_batchnorm_1\\momentum_0.9\\grid_size_2\\neg_integration_kplus1\\bank_active_0-1-2-3",
+      "status": "failed",
+      "started_at": "2026-06-15T10:20:08Z",
+      "finished_at": "2026-06-15T10:20:08Z",
+      "returncode": null,
+      "error": "'charmap' codec can't encode character '\\u2192' in position 97: character maps to <undefined>"
+    },
+    {
+      "index": 10,
+      "label": "cifar10-100 | combined | SimpleCNN4 | sgd | epochs 100 | known pool_C2 | batch_size_64 \u2192 lr_0.05 \u2192 weight_decay_0 \u2192 dropout_0 \u2192 label_smoothing_0 \u2192 sampling_mode_uniform \u2192 use_batchnorm_1 \u2192 momentum_0.9 \u2192 grid_size_2 \u2192 neg_integration_kplus1 \u2192 bank_active_0-1-2-3",
+      "run_dir": "H:\\OpenSetRecognition_By_Siddiqui\\results\\main_experiments\\large\\combined\\cifar10-100\\pool_C2\\SimpleCNN4\\sgd\\epochs_100\\hparams\\batch_size_64\\lr_0.05\\weight_decay_0\\dropout_0\\label_smoothing_0\\sampling_mode_uniform\\use_batchnorm_1\\momentum_0.9\\grid_size_2\\neg_integration_kplus1\\bank_active_0-1-2-3",
+      "status": "failed",
+      "started_at": "2026-06-15T10:20:08Z",
+      "finished_at": "2026-06-15T10:20:08Z",
+      "returncode": null,
+      "error": "'charmap' codec can't encode character '\\u2192' in position 98: character maps to <undefined>"
+    },
+    {
+      "index": 11,
+      "label": "cifar10-100 | combined | SimpleCNN4 | sgd | epochs 100 | known pool_C3 | batch_size_64 \u2192 lr_0.05 \u2192 weight_decay_0 \u2192 dropout_0 \u2192 label_smoothing_0 \u2192 sampling_mode_uniform \u2192 use_batchnorm_1 \u2192 momentum_0.9 \u2192 grid_size_2 \u2192 neg_integration_kplus1 \u2192 bank_active_0-1-2-3",
+      "run_dir": "H:\\OpenSetRecognition_By_Siddiqui\\results\\main_experiments\\large\\combined\\cifar10-100\\pool_C3\\SimpleCNN4\\sgd\\epochs_100\\hparams\\batch_size_64\\lr_0.05\\weight_decay_0\\dropout_0\\label_smoothing_0\\sampling_mode_uniform\\use_batchnorm_1\\momentum_0.9\\grid_size_2\\neg_integration_kplus1\\bank_active_0-1-2-3",
+      "status": "failed",
+      "started_at": "2026-06-15T10:20:08Z",
+      "finished_at": "2026-06-15T10:20:08Z",
+      "returncode": null,
+      "error": "'charmap' codec can't encode character '\\u2192' in position 98: character maps to <undefined>"
+    },
+    {
+      "index": 12,
+      "label": "cifar10-100 | combined | SimpleCNN4 | sgd | epochs 100 | known pool_C4 | batch_size_64 \u2192 lr_0.05 \u2192 weight_decay_0 \u2192 dropout_0 \u2192 label_smoothing_0 \u2192 sampling_mode_uniform \u2192 use_batchnorm_1 \u2192 momentum_0.9 \u2192 grid_size_2 \u2192 neg_integration_kplus1 \u2192 bank_active_0-1-2-3",
+      "run_dir": "H:\\OpenSetRecognition_By_Siddiqui\\results\\main_experiments\\large\\combined\\cifar10-100\\pool_C4\\SimpleCNN4\\sgd\\epochs_100\\hparams\\batch_size_64\\lr_0.05\\weight_decay_0\\dropout_0\\label_smoothing_0\\sampling_mode_uniform\\use_batchnorm_1\\momentum_0.9\\grid_size_2\\neg_integration_kplus1\\bank_active_0-1-2-3",
+      "status": "failed",
+      "started_at": "2026-06-15T10:20:08Z",
+      "finished_at": "2026-06-15T10:20:08Z",
+      "returncode": null,
+      "error": "'charmap' codec can't encode character '\\u2192' in position 98: character maps to <undefined>"
+    },
+    {
+      "index": 13,
+      "label": "cifar10-100 | combined | SimpleCNN4 | sgd | epochs 100 | known pool_D1 | batch_size_64 \u2192 lr_0.05 \u2192 weight_decay_0 \u2192 dropout_0 \u2192 label_smoothing_0 \u2192 sampling_mode_uniform \u2192 use_batchnorm_1 \u2192 momentum_0.9 \u2192 grid_size_2 \u2192 neg_integration_kplus1 \u2192 bank_active_0-1-2-3",
+      "run_dir": "H:\\OpenSetRecognition_By_Siddiqui\\results\\main_experiments\\large\\combined\\cifar10-100\\pool_D1\\SimpleCNN4\\sgd\\epochs_100\\hparams\\batch_size_64\\lr_0.05\\weight_decay_0\\dropout_0\\label_smoothing_0\\sampling_mode_uniform\\use_batchnorm_1\\momentum_0.9\\grid_size_2\\neg_integration_kplus1\\bank_active_0-1-2-3",
+      "status": "failed",
+      "started_at": "2026-06-15T10:20:08Z",
+      "finished_at": "2026-06-15T10:20:08Z",
+      "returncode": null,
+      "error": "'charmap' codec can't encode character '\\u2192' in position 98: character maps to <undefined>"
+    },
+    {
+      "index": 14,
+      "label": "cifar10-100 | combined | SimpleCNN4 | sgd | epochs 100 | known pool_D2 | batch_size_64 \u2192 lr_0.05 \u2192 weight_decay_0 \u2192 dropout_0 \u2192 label_smoothing_0 \u2192 sampling_mode_uniform \u2192 use_batchnorm_1 \u2192 momentum_0.9 \u2192 grid_size_2 \u2192 neg_integration_kplus1 \u2192 bank_active_0-1-2-3",
+      "run_dir": "H:\\OpenSetRecognition_By_Siddiqui\\results\\main_experiments\\large\\combined\\cifar10-100\\pool_D2\\SimpleCNN4\\sgd\\epochs_100\\hparams\\batch_size_64\\lr_0.05\\weight_decay_0\\dropout_0\\label_smoothing_0\\sampling_mode_uniform\\use_batchnorm_1\\momentum_0.9\\grid_size_2\\neg_integration_kplus1\\bank_active_0-1-2-3",
+      "status": "running",
+      "started_at": "2026-06-15T10:20:08Z",
+      "finished_at": null,
+      "returncode": null
+    }
+  ]
+}

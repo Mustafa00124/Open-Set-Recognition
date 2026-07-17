@@ -35,7 +35,11 @@ from dashboard.analytics_common import (
     sort_key_for_order,
 )
 from study.workspaces import MAIN_ABLATION_TO_TRAIN_METHOD, MAIN_METHOD_ALIAS_TO_ABLATION
-from geometric.metrics.diversity import discover_custom_model_runs, load_class_similarity_cache
+from geometric.data_metrics import (
+    CLASS_SIMILARITY_CACHE_ROOT,
+    discover_custom_model_runs,
+    load_class_similarity_cache,
+)
 
 RESULT_DIR_DEFAULT = "results/main_experiments/large"
 LARGE_WORKSPACE_CONFIGS = {
@@ -79,14 +83,14 @@ POSTHOC_SCORE_DEFAULTS = {"mls": True, "msp": True, "energy": True, "mds": False
 POSTHOC_METRIC_KEYS = [f"{base}_{score}" for base in ("auroc", "fpr95", "aupr_in", "aupr_out") for score in POSTHOC_SCORE_NAMES]
 CUSTOM_DIVERSITY_RESULT_ROOT = PROJECT_ROOT / "geometry_results" / "diversity"
 RESULTS_CACHE_ROOT = PROJECT_ROOT / "dashboard" / "cache" / "results"
-RESULTS_AVERAGE_GRAPH_CACHE_VERSION = "results_average_graphs_v1"
+RESULTS_AVERAGE_GRAPH_CACHE_VERSION = "results_average_graphs_v3"
 RESULTS_AVERAGE_GRAPH_CACHE_ROOT = RESULTS_CACHE_ROOT / "average_graphs"
 RESULTS_INSIGHT_CACHE_ROOT = RESULTS_CACHE_ROOT / "insights"
 LARGE_POOL_INSIGHT_CACHE_VERSION = "large_pool_insights_v1"
 LARGE_POOL_INSIGHT_CACHE_ROOT = RESULTS_INSIGHT_CACHE_ROOT / "large_pool_insights"
 SEMANTIC_INTER_CACHE_VERSION = "classifier_weight_projection_v3"
-SEMANTIC_WITHIN_CACHE_VERSION = "within_pairwise_v1"
-SEMANTIC_GEOMETRY_CACHE_VERSION = "twonn_density_purity_margin_v1"
+SEMANTIC_WITHIN_CACHE_VERSION = "within_pairwise_local_v2"
+SEMANTIC_GEOMETRY_CACHE_VERSION = "twonn_density_purity_margin_positive_v3"
 SEMANTIC_PAIRWISE_TARGET_SAMPLES = 250
 SEMANTIC_WITHIN_PAIRWISE_TARGET_SAMPLES = 500
 SEMANTIC_PAIRWISE_RNG_SEED = 0
@@ -107,12 +111,13 @@ INTRA_POOL_DINO_METRICS = {
 }
 WITHIN_CLASS_DINO_METRICS = {
     "Pairwise projection": {"metric_key": "semantic_pairwise_projection", "column": "Within-known intra-class/pool pairwise projection"},
-    "Pairwise Euclidean": {"metric_key": "semantic_pairwise_euclidean", "column": "Within-known intra-class/pool pairwise Euclidean"},
+    "Global intra-class spread": {"metric_key": "semantic_pairwise_euclidean", "column": "Within-known global intra-class spread"},
+    "Local intra-class spread": {"metric_key": "semantic_local_nn_euclidean", "column": "Within-known local intra-class spread"},
     "Pairwise angular": {"metric_key": "semantic_pairwise_angular", "column": "Within-known intra-class/pool pairwise angular"},
     "Centroid Euclidean": {"metric_key": "semantic_euclidean_to_centroid", "column": "Within-known intra-class/pool centroid Euclidean"},
     "Centroid angular": {"metric_key": "semantic_angular_to_centroid", "column": "Within-known intra-class/pool centroid angular"},
     "Neighborhood purity k10": {"metric_key": "neighborhood_purity_k10", "column": "Within-known neighborhood purity k10", "cache_kind": "semantic_geometry"},
-    "Mean class margin k10": {"metric_key": "class_margin_same_minus_other_k10", "column": "Within-known mean class margin k10", "cache_kind": "semantic_geometry"},
+    "Mean class margin k10": {"metric_key": "class_margin_other_minus_same_k10", "column": "Within-known mean class margin k10", "cache_kind": "semantic_geometry"},
 }
 
 CIFAR10_100_POOL_CLASSES = {
@@ -129,12 +134,22 @@ CIFAR10_100_POOL_CLASSES = {
     "K": {6, 8},
     "L": {1, 9},
     "M": {0, 1},
+    "N": {1, 4},
+    "O": {2, 3, 5},
+    "P": {2, 4, 7},
+    "Q": {0, 2, 5},
+    "R": {2, 6, 8},
+    "S": {1, 3, 5},
+    "T": {1, 4, 7},
+    "U": {1, 6, 8},
 }
 CIFAR10_100_POOL_FAMILIES = {
     "All pools": tuple(CIFAR10_100_POOL_CLASSES.keys()),
-    "Vehicle-heavy": ("C", "L", "M"),
-    "Animal-heavy": ("B", "H", "I"),
-    "Mixed dog": ("D", "E", "F", "J"),
+    "Vehicle-heavy": ("C", "L", "M", "N", "S", "T", "U"),
+    "Animal-heavy": ("B", "H", "I", "O", "P"),
+    "Mixed dog": ("D", "E", "F", "J", "O", "Q", "S"),
+    "Bird-added": ("O", "P", "Q", "R"),
+    "Automobile-added": ("S", "T", "E", "U"),
 }
 POOL_EFFECT_COMPARISONS = [
     ("L", "D", "add dog", "dog", "{automobile, truck} -> {automobile, dog, truck}"),
@@ -142,23 +157,22 @@ POOL_EFFECT_COMPARISONS = [
     ("H", "F", "add truck", "truck", "{cat, dog} -> {cat, dog, truck}"),
     ("I", "G", "add truck", "truck", "{deer, horse} -> {deer, horse, truck}"),
     ("J", "E", "add automobile", "automobile", "{airplane, dog} -> {airplane, automobile, dog}"),
+    ("H", "O", "add bird", "bird", "{cat, dog} -> {bird, cat, dog}"),
+    ("I", "P", "add bird", "bird", "{deer, horse} -> {bird, deer, horse}"),
+    ("J", "Q", "add bird", "bird", "{airplane, dog} -> {airplane, bird, dog}"),
+    ("K", "R", "add bird", "bird", "{frog, ship} -> {bird, frog, ship}"),
+    ("H", "S", "add automobile", "automobile", "{cat, dog} -> {automobile, cat, dog}"),
+    ("I", "T", "add automobile", "automobile", "{deer, horse} -> {automobile, deer, horse}"),
+    ("K", "U", "add automobile", "automobile", "{frog, ship} -> {automobile, frog, ship}"),
 ]
 
 POOL_SWAP_COMPARISONS = [
-    ("D", "F", "automobile -> cat", "replace automobile with cat", "{automobile, dog, truck} -> {cat, dog, truck}"),
-    ("L", "M", "truck -> airplane", "replace truck with airplane", "{automobile, truck} -> {airplane, automobile}"),
-    ("D", "E", "truck -> airplane", "replace truck with airplane", "{automobile, dog, truck} -> {airplane, automobile, dog}"),
-    ("J", "M", "dog -> automobile", "replace dog with automobile", "{airplane, dog} -> {airplane, automobile}"),
-    ("H", "J", "cat -> airplane", "replace cat with airplane", "{cat, dog} -> {airplane, dog}"),
 ]
 EFFECT_OVERVIEW_GROUPS = [
     ("add dog", (("L", "D"), ("M", "E"))),
     ("add truck", (("H", "F"), ("I", "G"))),
-    ("add automobile", (("J", "E"),)),
-    ("swap automobile -> cat", (("D", "F"),)),
-    ("swap truck -> airplane", (("L", "M"), ("D", "E"))),
-    ("swap dog -> automobile", (("J", "M"),)),
-    ("swap cat -> airplane", (("H", "J"),)),
+    ("add bird", (("H", "O"), ("I", "P"), ("J", "Q"), ("K", "R"))),
+    ("add automobile", (("H", "S"), ("I", "T"), ("J", "E"), ("K", "U"))),
 ]
 
 MODEL_DISPLAY_NAMES = {
@@ -167,6 +181,11 @@ MODEL_DISPLAY_NAMES = {
     "SimpleCNN3": "SCNN3",
     "SimpleCNN4": "SCNN4",
     "SimpleCNN5": "SCNN5",
+    "SimpleCNNImageNet": "SCNN-128",
+    "SimpleCNN2ImageNet": "SCNN2-128",
+    "SimpleCNN3ImageNet": "SCNN3-128",
+    "SimpleCNN4ImageNet": "SCNN4-128",
+    "SimpleCNN5ImageNet": "SCNN5-128",
     "VGG11BN": "VGG11",
     "VGG13BN": "VGG13",
     "VGG16BN": "VGG16",
@@ -182,6 +201,11 @@ CLI_MODEL_FOLDER_TO_CANONICAL = {
     "resnet18": "ResNet18Custom",
     "resnet34": "ResNet34Custom",
     "resnet50": "ResNet50Custom",
+    "simplecnnimagenet": "SimpleCNNImageNet",
+    "simplecnn2imagenet": "SimpleCNN2ImageNet",
+    "simplecnn3imagenet": "SimpleCNN3ImageNet",
+    "simplecnn4imagenet": "SimpleCNN4ImageNet",
+    "simplecnn5imagenet": "SimpleCNN5ImageNet",
 }
 
 METHOD_DISPLAY_ORDER = list(SHARED_METHOD_DISPLAY_ORDER)
@@ -189,8 +213,8 @@ METHOD_ALIAS_TO_ABLATION = MAIN_METHOD_ALIAS_TO_ABLATION
 ABLATION_TO_TRAIN_METHOD = MAIN_ABLATION_TO_TRAIN_METHOD
 
 TABLE_DIMS = [
-    ("method_display", "Method"),
     ("dataset", "Dataset"),
+    ("method_display", "Method"),
     ("pool_base", "Pool"),
     ("pool_variant", "Pool variant"),
     ("model_display", "Model"),
@@ -199,23 +223,28 @@ TABLE_DIMS = [
     ("cd_lr", "LR"),
     ("weight_decay", "WD"),
 ]
-TABLE_DIM_LABELS = {k: v for k, v in TABLE_DIMS}
+HP_ABLATION_ONLY_TABLE_DIMS = [
+    ("epochs", "Epochs"),
+]
+TABLE_DIM_LABELS = {k: v for k, v in TABLE_DIMS + HP_ABLATION_ONLY_TABLE_DIMS}
 
 GRAPH_FACTOR_DIMS = [
-    ("method_display", "Method"),
     ("dataset", "Dataset"),
+    ("method_display", "Method"),
     ("pool_base", "Pool"),
     ("pool_variant", "Pool variant"),
     ("model_display", "Model"),
     ("optimizer_display", "Optimizer"),
-    ("epochs", "Epochs"),
     ("batch_size", "BS"),
     ("cd_lr", "LR"),
     ("weight_decay", "WD"),
     ("momentum", "Momentum"),
     ("seed", "Seed"),
 ]
-GRAPH_DIM_LABELS = {k: v for k, v in GRAPH_FACTOR_DIMS}
+HP_ABLATION_ONLY_GRAPH_FACTOR_DIMS = [
+    ("epochs", "Epochs"),
+]
+GRAPH_DIM_LABELS = {k: v for k, v in GRAPH_FACTOR_DIMS + HP_ABLATION_ONLY_GRAPH_FACTOR_DIMS}
 _HAS_ST_PILLS = getattr(st, "pills", None) is not None
 
 

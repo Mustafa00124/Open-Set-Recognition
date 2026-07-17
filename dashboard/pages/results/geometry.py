@@ -19,11 +19,74 @@ def _column_tab_specs(row_dim, col_dims):
         specs.append((col_label, col_dim, False))
     return specs
 
+
+def _select_column_layout(row_dim, col_dims, key_suffix):
+    specs = _column_tab_specs(row_dim, col_dims)
+    labels = [lbl for lbl, _col_dim, _is_overall in specs]
+    selected = st.radio(
+        "Column factor",
+        options=labels,
+        horizontal=True,
+        key=f"large_geometry_column_factor_{key_suffix}",
+    )
+    return specs[labels.index(selected)]
+
+
+def _column_tabs(row_dim, col_dims):
+    specs = _column_tab_specs(row_dim, col_dims)
+    return specs, st.tabs([lbl for lbl, _col_dim, _is_overall in specs])
+
+
+def _semantic_geometry_cache_keys_for_results(dataset_key="cifar10"):
+    for use_train in (False, True):
+        for max_images in (0, 128):
+            yield {
+                "dataset_key": str(dataset_key),
+                "use_train": bool(use_train),
+                "max_images_per_class": int(max_images),
+                "batch_size": 32,
+                "source_kind": "dino",
+                "density_k": int(SEMANTIC_GEOMETRY_DENSITY_K),
+                "purity_ks": list(SEMANTIC_GEOMETRY_PURITY_KS),
+                "margin_k": int(SEMANTIC_GEOMETRY_MARGIN_K),
+                "margin_anchor_samples_per_class": int(SEMANTIC_GEOMETRY_MARGIN_ANCHOR_SAMPLES_PER_CLASS),
+                "margin_rng_seed": int(SEMANTIC_PAIRWISE_RNG_SEED),
+                "metrics_version": SEMANTIC_GEOMETRY_CACHE_VERSION,
+            }
+
+
+def _dino_pool_neighborhood_purity(pool_base, *, metric_key="neighborhood_purity_k10"):
+    pool_classes = CIFAR10_100_POOL_CLASSES.get(str(pool_base or "").strip().upper())
+    if not pool_classes:
+        return None
+    for key in _semantic_geometry_cache_keys_for_results("cifar10"):
+        cached = load_class_similarity_cache("semantic_geometry", key)
+        if cached is None:
+            continue
+        rows = cached.get("class_rows") if isinstance(cached, dict) else None
+        vals = []
+        for row in rows or []:
+            try:
+                class_idx = int(row.get("class_index"))
+            except Exception:
+                continue
+            if class_idx not in pool_classes or str(row.get("metric_key") or "") != metric_key:
+                continue
+            try:
+                val = float(row.get("value_mean"))
+            except Exception:
+                continue
+            if pd.notna(val):
+                vals.append(val)
+        if vals:
+            return float(pd.Series(vals, dtype=float).mean())
+    return None
+
 def _build_geometry_analytics_df(df: pd.DataFrame):
     try:
-        from geometric import analysis as ga
+        from geometric import learned_metrics as ga
     except ImportError:
-        return None, "Could not import geometric analysis."
+        return None, "Could not import geometric learned metrics."
 
     dino_metric_rows = getattr(
         ga,
@@ -96,6 +159,12 @@ def _build_geometry_analytics_df(df: pd.DataFrame):
                     metrics_payload = json.load(f)
                 flat = ga.flatten_saved_geometry_metrics_for_row(metrics_payload)
                 base_row.update(flat)
+                learned_purity = base_row.get("penultimate__neighborhood_purity_k10")
+                existing_gain = base_row.get("penultimate__neighborhood_purity_gain_over_dino_k10")
+                if existing_gain is None and learned_purity is not None and not pd.isna(learned_purity):
+                    dino_purity = _dino_pool_neighborhood_purity(base_row.get("pool_base"))
+                    if dino_purity is not None:
+                        base_row["penultimate__neighborhood_purity_gain_over_dino_k10"] = float(learned_purity) - float(dino_purity)
                 if flat:
                     missing_metrics_only = False
             except Exception:
@@ -131,12 +200,37 @@ def _build_geometry_analytics_df(df: pd.DataFrame):
     return pd.DataFrame(rows), warn
 
 
-def _render_geometry_analysis(df: pd.DataFrame):
+def _render_geometry_analysis(df: pd.DataFrame, workspace_key="main_experiments"):
     try:
-        from geometric import analysis as ga
+        from geometric import learned_metrics as ga
     except ImportError:
-        st.error("Could not import geometric analysis.")
+        st.error("Could not import geometric learned metrics.")
         return
+    dino_metric_rows = getattr(
+        ga,
+        "DINO_METRIC_ROWS",
+        (
+            ("global_isotropy", "Global isotropy"),
+            ("local_isotropy", "Local isotropy"),
+            ("local_participation_ratio", "Local participation ratio"),
+            ("coverage", "Coverage"),
+            ("neighborhood_purity_k10", "Neighborhood purity (k=10)"),
+            ("intrinsic_dimension", "Intrinsic dimension"),
+            ("local_intrinsic_dimension", "Local intrinsic dimension"),
+        ),
+    )
+    dino_pen_ratio_rows = getattr(
+        ga,
+        "DINO_PENULTIMATE_RATIO_ROWS",
+        (
+            ("neighborhood_purity_gain_k10", "Penultimate purity gain vs DINO (k=10)"),
+            ("coverage_over_penultimate_spread", "Coverage / penultimate spread"),
+            ("global_isotropy_ratio", "Global isotropy ratio"),
+            ("local_isotropy_ratio", "Local isotropy ratio"),
+            ("intrinsic_dimension_ratio", "Intrinsic dimension ratio"),
+            ("local_intrinsic_dimension_ratio", "Local intrinsic dimension ratio"),
+        ),
+    )
 
     gdf, gerr = _build_geometry_analytics_df(df)
     if gerr:
@@ -172,11 +266,13 @@ def _render_geometry_analysis(df: pd.DataFrame):
         },
     }
 
+    table_dims = _table_dims_for_workspace(workspace_key)
+
     def _build_complete_metric_tables(source_df: pd.DataFrame, metric_key: str, row_dim: str, col_dim: str, *, collapse_dim=None, collapse_label="Overall"):
         work = source_df.copy()
         if work.empty:
             return []
-        context_dims = [d for d, _ in TABLE_DIMS if d not in {row_dim, col_dim}]
+        context_dims = [d for d, _ in table_dims if d not in {row_dim, col_dim}]
         tables = defaultdict(lambda: defaultdict(list))
         row_vals_all = []
         col_vals_all = []
@@ -220,6 +316,80 @@ def _render_geometry_analysis(df: pd.DataFrame):
             ctx_map = {dim: value for dim, value in zip(context_dims, context_key)}
             out.append((ctx_map, pd.DataFrame(rows_out), pd.DataFrame(num_rows)))
         return out
+
+    def _render_geometry_summary_tables(tables, metric_key: str, row_dim: str, col_dim: str):
+        row_title = TABLE_DIM_LABELS[row_dim]
+        summary_cells = defaultdict(list)
+        row_order = []
+        col_order = []
+        for _ctx_map, table_df, numeric_df in tables:
+            if table_df.empty or numeric_df.empty:
+                continue
+            for _idx, numeric_row in numeric_df.iterrows():
+                row_label = numeric_row.get(row_title)
+                if row_label not in row_order:
+                    row_order.append(row_label)
+                for col_label in [c for c in numeric_df.columns if c != row_title]:
+                    val = numeric_row.get(col_label)
+                    if val is None or pd.isna(val):
+                        continue
+                    if col_label not in col_order:
+                        col_order.append(col_label)
+                    summary_cells[(row_label, col_label)].append(float(val))
+        if not row_order or not col_order:
+            st.info("No rows matched the current filters for this layout.")
+            return
+        row_order = sorted(row_order, key=lambda v: _formatted_dim_sort_key(row_dim, v))
+        col_order = sorted(col_order, key=lambda v: _formatted_dim_sort_key(col_dim, v))
+
+        avg_rows = []
+        avg_numeric_rows = []
+        extreme_rows = []
+        extreme_numeric_rows = []
+        for row_label in row_order:
+            avg_row = {row_title: row_label}
+            avg_num = {row_title: row_label}
+            extreme_row = {row_title: row_label}
+            extreme_num = {row_title: row_label}
+            for col_label in col_order:
+                vals = summary_cells.get((row_label, col_label), [])
+                if not vals:
+                    avg_row[col_label] = "-"
+                    avg_num[col_label] = None
+                    extreme_row[col_label] = "-"
+                    extreme_num[col_label] = None
+                    continue
+                ser = pd.Series(vals, dtype=float)
+                mean = float(ser.mean())
+                std = float(ser.std(ddof=0)) if len(ser) > 1 else 0.0
+                avg_row[col_label] = format_run_cell_mean_std(metric_key, mean, std, int(len(ser)))
+                avg_num[col_label] = mean
+                vmax = float(ser.max())
+                vmin = float(ser.min())
+                extreme_row[col_label] = f"{vmax:.4f} | {vmin:.4f}"
+                extreme_num[col_label] = vmax
+            avg_rows.append(avg_row)
+            avg_numeric_rows.append(avg_num)
+            extreme_rows.append(extreme_row)
+            extreme_numeric_rows.append(extreme_num)
+
+        st.markdown("### Average Table")
+        avg_df = pd.DataFrame(avg_rows)
+        avg_num_df = pd.DataFrame(avg_numeric_rows)
+        st.dataframe(
+            _style_bold_max(avg_df, id_col=row_title, numeric_df=avg_num_df),
+            use_container_width=True,
+            hide_index=True,
+        )
+        st.markdown("### Extremes Table")
+        st.caption("Cell-wise extremes over table-level means across all matching configuration blocks: max | min.")
+        ex_df = pd.DataFrame(extreme_rows)
+        ex_num_df = pd.DataFrame(extreme_numeric_rows)
+        st.dataframe(
+            _style_bold_max(ex_df, id_col=row_title, numeric_df=ex_num_df),
+            use_container_width=True,
+            hide_index=True,
+        )
 
     selected_space = st.radio(
         "Metric space",
@@ -273,10 +443,8 @@ def _render_geometry_analysis(df: pd.DataFrame):
         )
         return
 
-    row_dim, col_dims = _geometry_factor_tabs("geometry")
-    tab_specs = _column_tab_specs(row_dim, col_dims)
-    col_tabs = st.tabs([lbl for lbl, _, _ in tab_specs])
-
+    row_dim, col_dims = _geometry_factor_tabs("geometry", workspace_key=workspace_key)
+    tab_specs, col_tabs = _column_tabs(row_dim, col_dims)
     for idx, (tab_label, col_dim, is_overall) in enumerate(tab_specs):
         with col_tabs[idx]:
             if is_overall:
@@ -285,8 +453,6 @@ def _render_geometry_analysis(df: pd.DataFrame):
                 st.caption(
                     f"Rows = {TABLE_DIM_LABELS[row_dim].lower()}, columns = {TABLE_DIM_LABELS[col_dim].lower()}."
                 )
-            st.markdown("### Detailed Configuration Tables")
-            st.caption("Configuration-specific tables for the current filters (one block per configuration context).")
             tables = _build_complete_metric_tables(
                 gdf,
                 metric_key,
@@ -297,12 +463,6 @@ def _render_geometry_analysis(df: pd.DataFrame):
             if not tables:
                 st.info("No rows matched the current filters for this layout.")
                 continue
-            for ctx_map, table_df, numeric_df in tables:
-                st.markdown(_context_header(ctx_map))
-                st.dataframe(
-                    _style_bold_max(table_df, id_col=TABLE_DIM_LABELS[row_dim], numeric_df=numeric_df),
-                    use_container_width=True,
-                    hide_index=True,
-                )
+            _render_geometry_summary_tables(tables, metric_key, row_dim, col_dim)
 
 

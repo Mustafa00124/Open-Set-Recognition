@@ -20,7 +20,7 @@ from dashboard.services.results import cache_fingerprint
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 RESULTS_CACHE_ROOT = PROJECT_ROOT / "dashboard" / "cache" / "results"
-AVERAGE_TABLE_CACHE_VERSION = "results_average_tables_v1"
+AVERAGE_TABLE_CACHE_VERSION = "results_average_tables_v2"
 AVERAGE_GRAPH_CACHE_VERSION = "results_average_graphs_v1"
 MAJOR_TABLE_DIMS = ("method_display", "dataset", "pool_base", "model_display", "optimizer_display")
 
@@ -68,7 +68,34 @@ def average_graph_cache_path(workspace_key: str, dataset_scope: str, cache_key: 
 def source_paths_for_df(df: pd.DataFrame) -> list[str]:
     if "json_path" not in df.columns:
         return []
-    return [str(p) for p in df["json_path"].dropna().tolist()]
+    return sorted({str(p) for p in df["json_path"].dropna().tolist()})
+
+
+def dataframe_cache_token(df: pd.DataFrame) -> str:
+    """Return the manual Results snapshot token used for derived cache keys.
+
+    This intentionally does not inspect source result files. Refreshing the
+    Results snapshot creates a new token; until then, derived caches are treated
+    as valid for the cached snapshot.
+    """
+    token = getattr(df, "attrs", {}).get("results_snapshot_cache_key")
+    source_paths = source_paths_for_df(df)
+    if token:
+        return cache_fingerprint.stable_hash(
+            {
+                "manual_cache_version": AVERAGE_TABLE_CACHE_VERSION,
+                "snapshot": str(token),
+                "source_paths": source_paths,
+            }
+        )
+    return cache_fingerprint.stable_hash(
+        {
+            "manual_cache_version": AVERAGE_TABLE_CACHE_VERSION,
+            "row_count": int(len(df)),
+            "columns": sorted(str(c) for c in df.columns),
+            "source_paths": source_paths,
+        }
+    )
 
 
 def average_table_cache_key(
@@ -114,6 +141,7 @@ def build_average_table_payload(
     format_dim_value: Callable[[str, Any], str],
     formatted_dim_sort_key: Callable[[str, Any], Any],
     format_cell: Callable[[str, float, float, int], str],
+    format_extreme_cell: Callable[[str, float, float], str] | None = None,
     value_getter: Callable[[dict[str, Any]], Any] | None = None,
     collapse_dim: str | None = None,
     collapse_label: str = "Overall",
@@ -154,23 +182,43 @@ def build_average_table_payload(
     row_title = table_labels[row_dim]
     rows = []
     numeric_rows = []
+    extreme_rows = []
+    extreme_numeric_rows_max = []
+    extreme_numeric_rows_min = []
     for row_label in row_order:
         out = {row_title: row_label}
         numeric = {row_title: row_label}
+        extreme = {row_title: row_label}
+        extreme_max = {row_title: row_label}
+        extreme_min = {row_title: row_label}
         for col_label in col_order:
             vals = avg_cells.get((row_label, col_label), [])
             if not vals:
                 out[col_label] = "-"
                 numeric[col_label] = None
+                extreme[col_label] = "-"
+                extreme_max[col_label] = None
+                extreme_min[col_label] = None
                 continue
             ser = pd.Series(vals, dtype=float)
             mean = float(ser.mean())
             std = float(ser.std(ddof=0)) if len(ser) > 1 else 0.0
             n = int(len(ser))
+            vmax = float(ser.max())
+            vmin = float(ser.min())
             out[col_label] = format_cell(metric_key, mean, std, n)
             numeric[col_label] = mean
+            if format_extreme_cell is not None:
+                extreme[col_label] = format_extreme_cell(metric_key, vmax, vmin)
+            else:
+                extreme[col_label] = f"{vmax:.4g} | {vmin:.4g}"
+            extreme_max[col_label] = vmax
+            extreme_min[col_label] = vmin
         rows.append(out)
         numeric_rows.append(numeric)
+        extreme_rows.append(extreme)
+        extreme_numeric_rows_max.append(extreme_max)
+        extreme_numeric_rows_min.append(extreme_min)
 
     return {
         "version": AVERAGE_TABLE_CACHE_VERSION,
@@ -183,6 +231,9 @@ def build_average_table_payload(
         "col_title": table_labels[col_dim],
         "rows": rows,
         "numeric_rows": numeric_rows,
+        "extreme_rows": extreme_rows,
+        "extreme_numeric_rows_max": extreme_numeric_rows_max,
+        "extreme_numeric_rows_min": extreme_numeric_rows_min,
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -218,6 +269,7 @@ def get_or_compute_average_table_cache(
     format_dim_value: Callable[[str, Any], str],
     formatted_dim_sort_key: Callable[[str, Any], Any],
     format_cell: Callable[[str, float, float, int], str],
+    format_extreme_cell: Callable[[str, float, float], str] | None = None,
     value_getter: Callable[[dict[str, Any]], Any] | None = None,
     target: str | None = None,
     train_class: str | None = None,
@@ -226,10 +278,16 @@ def get_or_compute_average_table_cache(
     force: bool = False,
     timer: bool = False,
     source_fingerprint_hash: str | None = None,
+    source_fingerprint_payload: dict[str, Any] | None = None,
+    register: bool = True,
 ) -> dict[str, Any]:
     dataset_scope = dataset_scope_for_df(df)
-    source_paths = source_paths_for_df(df)
-    source_fingerprint_hash = source_fingerprint_hash or cache_fingerprint.source_fingerprint(source_paths)["hash"]
+    source_paths = source_paths_for_df(df) if register else []
+    if source_fingerprint_payload is not None:
+        source_fingerprint_hash = source_fingerprint_payload.get("hash")
+    if source_fingerprint_hash is None:
+        source_fingerprint_hash = dataframe_cache_token(df)
+        source_fingerprint_payload = {"hash": source_fingerprint_hash, "records": []}
     cache_key = average_table_cache_key(
         workspace_key=workspace_key,
         dataset_scope=dataset_scope,
@@ -269,6 +327,7 @@ def get_or_compute_average_table_cache(
             format_dim_value=format_dim_value,
             formatted_dim_sort_key=formatted_dim_sort_key,
             format_cell=format_cell,
+            format_extreme_cell=format_extreme_cell,
             value_getter=value_getter,
             collapse_dim=collapse_dim,
             collapse_label=collapse_label,
@@ -295,14 +354,18 @@ def get_or_compute_average_table_cache(
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(out, f, indent=2, sort_keys=True)
-    cache_fingerprint.register_cache_entry(
-        kind="average_table_json",
-        cache_path=path,
-        source_paths=source_paths,
-        parameters=out["metadata"],
-        workspace_key=workspace_key,
-        dataset_scope=dataset_scope,
-    )
+    if register:
+        cache_fingerprint.register_cache_entry(
+            kind="average_table_json",
+            cache_path=path,
+            source_paths=source_paths,
+            parameters=out["metadata"],
+            workspace_key=workspace_key,
+            dataset_scope=dataset_scope,
+            source_fingerprint_payload=source_fingerprint_payload,
+            store_source_records=False,
+            store_source_paths=False,
+        )
     return {
         "payload": payload,
         "path": str(path),

@@ -5,8 +5,8 @@ Train on a subset of classes (known_classes). Unknown = all other classes.
 Methods: none (baseline), pos (positive only), n_<types> (negative only), b_<types> (both). Types: cp, f, fup, sh, ssh.
   - none: baseline (no augmentations).
   - negative_<types>: only negative augmentations, e.g. negative_cutpaste_fgsm. Positive aug = none.
-  - positive_<aug>: only positive (no negatives). Positive aug: rand-augment only (p_ra or positive_rand-augment).
-  - pos: positive only (RandAugment), no config. n_<types> / b_<types>: negative or both; only negative types after underscore (cp, f, fup, sh, ssh).
+  - positive_<aug>: only positive (no negatives). Use pos/p_ra for paired RandAugment, p_legacy for old single-view RandAugment.
+  - pos: positive only (paired RandAugment), no config. n_<types> / b_<types>: negative or both; only negative types after underscore (cp, f, fup, sh, ssh).
 
 Evaluation: (1) accuracy on unknown classes (rejection rate), (2) AUROC from energy/unknownness scores.
 """
@@ -15,6 +15,7 @@ import os
 os.environ.setdefault('KMP_DUPLICATE_LIB_OK', 'TRUE')
 
 import argparse
+import copy
 import json
 import random
 import time
@@ -32,6 +33,7 @@ from dataloading.dataloader import (
     num_classes_total_for_dataset,
     num_eval_label_space_for_dataset,
 )
+from dataloading.imagenet_manifest import IMAGENET_KNOWN_CLASSES
 from study.known_layouts import get_known_path_parts
 from study.known_layouts import describe_class_name
 from models.models import (
@@ -40,6 +42,11 @@ from models.models import (
     SimpleCNN3,
     SimpleCNN4,
     SimpleCNN5,
+    SimpleCNNImageNet,
+    SimpleCNN2ImageNet,
+    SimpleCNN3ImageNet,
+    SimpleCNN4ImageNet,
+    SimpleCNN5ImageNet,
     VGG11BN,
     VGG13BN,
     VGG16BN,
@@ -57,7 +64,12 @@ from methods.augmentations.custom_negatives import generate_permutations
 
 # Short positive token -> internal name for get_transform (positive aug)
 POS_SHORT_TO_INTERNAL = {
-    "ra": "rand-augment",
+    "ra": "pair:rand-augment",
+    "ra2": "pair:rand-augment-v2",
+    "ra3": "pair:rand-augment-v3",
+    "ra4": "pair:rand-augment-v4",
+    "ra5": "pair:rand-augment-v5",
+    "legacy": "rand-augment",
     "original": "rand-augment",
     "duplicate": "pair:duplicate",
     "rot": "pair:rotate",
@@ -72,6 +84,31 @@ POS_SHORT_TO_INTERNAL = {
     "rt": "pair:rotate-translate",
     "rotate_translate": "pair:rotate-translate",
     "rotate-translate": "pair:rotate-translate",
+    "autocontrast": "pair:autocontrast",
+    "auto_contrast": "pair:autocontrast",
+    "auto-contrast": "pair:autocontrast",
+    "equalize": "pair:equalize",
+    "invert": "pair:invert",
+    "posterize": "pair:posterize",
+    "solarize": "pair:solarize",
+    "solarize_add": "pair:solarize-add",
+    "solarize-add": "pair:solarize-add",
+    "color": "pair:color",
+    "contrast": "pair:contrast",
+    "brightness": "pair:brightness",
+    "sharpness": "pair:sharpness",
+    "shear": "pair:shear",
+    "shear_x": "pair:shear-x",
+    "shear-x": "pair:shear-x",
+    "shear_y": "pair:shear-y",
+    "shear-y": "pair:shear-y",
+    "cutout": "pair:cutout-small",
+    "cutout_small": "pair:cutout-small",
+    "cutout-small": "pair:cutout-small",
+    "cutout_abs": "pair:cutout-abs",
+    "cutout-abs": "pair:cutout-abs",
+    "cifar_cutout": "pair:cutout-abs",
+    "cifar-cutout": "pair:cutout-abs",
 }
 # Internal name -> full display name (for augmentations_full in JSON)
 AUGMENTATION_FULL_NAMES = {
@@ -85,13 +122,36 @@ AUGMENTATION_FULL_NAMES = {
     "smoothshuffle": "Smooth shuffle",
     "rand-augment": "RandAugment",
     "pair:rand-augment": "Original + RandAugment",
+    "pair:rand-augment-v2": "Original + curated RandAugment v2",
+    "pair:rand-augment-v3": "Original + curated RandAugment v3",
+    "pair:rand-augment-v4": "Original + curated RandAugment v4",
+    "pair:rand-augment-v5": "Original + curated RandAugment v5",
     "pair:duplicate": "Original + duplicate",
     "pair:rotate": "Original + rotate",
     "pair:translate-x": "Original + translate-x",
     "pair:translate-y": "Original + translate-y",
     "pair:translate": "Original + translate",
     "pair:rotate-translate": "Original + rotate+translate",
+    "pair:autocontrast": "Original + AutoContrast",
+    "pair:equalize": "Original + Equalize",
+    "pair:invert": "Original + Invert",
+    "pair:posterize": "Original + Posterize",
+    "pair:solarize": "Original + Solarize",
+    "pair:solarize-add": "Original + SolarizeAdd",
+    "pair:color": "Original + Color",
+    "pair:contrast": "Original + Contrast",
+    "pair:brightness": "Original + Brightness",
+    "pair:sharpness": "Original + Sharpness",
+    "pair:shear": "Original + ShearX/Y",
+    "pair:shear-x": "Original + ShearX",
+    "pair:shear-y": "Original + ShearY",
+    "pair:cutout-abs": "Original + CutoutAbs",
+    "pair:cutout-small": "Original + Cutout small",
     "randaug_neg": "RandAug (negatives)",
+    "bnw": "Black/white/noise",
+    "noise": "Black/white/noise",
+    "black": "Black/white/noise",
+    "white": "Black/white/noise",
 }
 
 _BANK_NEG_TYPE_TO_AUG_INDEX = {
@@ -121,8 +181,9 @@ def parse_method(method_str):
     """
     Parse method into (negative_method, positive_aug).
     - none -> ('none', 'none')
-    - pos -> ('none', 'pair:rand-augment')   # positive only, matched original + RandAugment
-    - p_original -> ('none', 'rand-augment') # original/old positive implementation
+    - pos -> ('none', 'pair:rand-augment')          # main positive: original + RandAugment
+    - p_ra -> ('none', 'pair:rand-augment')         # same as pos, explicit ablation alias
+    - p_legacy / p_original -> ('none', 'rand-augment') # original/old single-view positive implementation
     - n_cp, n_sh, n_cp_f, n_sh_fup -> ('n_*', 'none')   # negative only; types after n_
     - b_cp, b_sh, b_cp_f, b_sh_fup -> ('n_*', 'pair:rand-augment')   # both; types after b_ are negatives only, pos implied
     Long names (negative_*, positive_*, both_*_positive_*) still accepted.
@@ -144,7 +205,7 @@ def parse_method(method_str):
     # Positive only: pos (no suffix; positive has no config)
     if s == "pos":
         return "none", "pair:rand-augment"
-    if s == "p_original":
+    if s in ("p_legacy", "p_original"):
         return "none", "rand-augment"
     # Short: n_<neg_types>
     if s.startswith("n_"):
@@ -154,12 +215,12 @@ def parse_method(method_str):
         return s, "none"
     if s.startswith("negatives_"):
         return s, "none"
-    # Legacy: p_ra, positive_*
+    # Positive ablation aliases: p_ra is paired RandAugment; p_legacy is the old single-view path.
     if s.startswith("p_"):
         return "none", _normalize_positive_aug(s[2:].strip() or "ra")
     if s.startswith("positive_"):
         return "none", _normalize_positive_aug(s[len("positive_"):].strip() or "rand-augment")
-    # Both: b_<neg_types> — rest is negative types only; positive is always pos (RandAugment)
+    # Both: b_<neg_types> — rest is negative types only; positive still uses the legacy RandAugment path.
     if s.startswith("b_"):
         rest = s[2:].strip()
         if rest:
@@ -184,30 +245,53 @@ def parse_method(method_str):
 def bank_active_augs_for_negative_method(method_str, dataset=None):
     """
     Return ordered bank aug indices for bank-backed n_* methods, else None.
-    Eligible tokens: mixup/cutout/cutmix/shuffle (and pool4 subsets resolving to them).
+    Eligible tokens: mixup/cutout/cutmix/shuffle, or MNIST-family mixup/shuffle/bnw.
     """
     neg_types = parse_negative_method(method_str) or []
     if not neg_types:
         return None
     ds = str(dataset or "").lower()
     if ds in {"mnist", "mnist-emnist", "emnist", "fashion-mnist"}:
-        index_map = {"mixup": 0, "shuffle": 1}
+        index_map = {"mixup": (0,), "shuffle": (1,), "bnw": (2, 3, 4)}
     else:
-        index_map = _BANK_NEG_TYPE_TO_AUG_INDEX
+        index_map = {k: (v,) for k, v in _BANK_NEG_TYPE_TO_AUG_INDEX.items()}
     if not set(neg_types).issubset(set(index_map.keys())):
         return None
     out = []
     for t in neg_types:
-        i = index_map[t]
-        if i not in out:
-            out.append(i)
+        for i in index_map[t]:
+            if i not in out:
+                out.append(i)
     return out if out else None
+
+
+def _bank_active_aug_groups_for_dataset(active_indices, dataset=None, n_aug=None):
+    """
+    Convert flat active bank indices into top-level sampling families.
+    MNIST-family banks store BNW as three physical slots, but it should sample as one family.
+    """
+    active = [int(i) for i in (active_indices or [])]
+    if not active:
+        return None
+    ds = str(dataset or "").lower()
+    if ds not in {"mnist", "mnist-emnist", "emnist", "fashion-mnist"} or int(n_aug or 0) != 5:
+        return [[i] for i in active]
+
+    groups = []
+    active_set = set(active)
+    for i in (0, 1):
+        if i in active_set:
+            groups.append([i])
+    bnw = [i for i in (2, 3, 4) if i in active_set]
+    if bnw:
+        groups.append(bnw)
+    return groups or None
 
 
 def get_augmentations_full(method_str):
     """
     Return a list of full augmentation names used by this method (for JSON augmentations_full).
-    E.g. 'n_cp_f' -> ['CutPaste', 'FGSM']; 'pos' -> ['RandAugment']; 'b_sh_fup' -> ['Shuffle', 'FGSM until positive', 'RandAugment'].
+    E.g. 'n_cp_f' -> ['CutPaste', 'FGSM']; 'pos' -> ['curated RandAugment v2']; 'b_sh_fup' -> ['Shuffle', 'FGSM until positive', 'RandAugment'].
     """
     from methods.algorithms import parse_negative_method
     neg_method, pos_aug = parse_method(method_str)
@@ -564,6 +648,11 @@ def normalize_model_name(name):
         "ResNet18Custom": "resnet18",
         "ResNet34Custom": "resnet34",
         "ResNet50Custom": "resnet50",
+        "SCNNImageNet": "SimpleCNNImageNet",
+        "SCNN2ImageNet": "SimpleCNN2ImageNet",
+        "SCNN3ImageNet": "SimpleCNN3ImageNet",
+        "SCNN4ImageNet": "SimpleCNN4ImageNet",
+        "SCNN5ImageNet": "SimpleCNN5ImageNet",
     }
     return aliases.get(key, key)
 
@@ -571,10 +660,30 @@ def normalize_model_name(name):
 def build_model(args, channels, size, out_dim):
     n_k = 16
     model = normalize_model_name(getattr(args, "model", None))
+    dataset = str(getattr(args, "dataset", "") or "").lower()
     dropout = float(getattr(args, "dropout", 0.0))
     use_batchnorm = bool(getattr(args, "use_batchnorm", 1))
     if hasattr(args, "model"):
         args.model = model
+    imagenet_scnn = {
+        "SimpleCNN": SimpleCNNImageNet,
+        "SimpleCNNImageNet": SimpleCNNImageNet,
+        "SimpleCNN2": SimpleCNN2ImageNet,
+        "SimpleCNN2ImageNet": SimpleCNN2ImageNet,
+        "SimpleCNN3": SimpleCNN3ImageNet,
+        "SimpleCNN3ImageNet": SimpleCNN3ImageNet,
+        "SimpleCNN4": SimpleCNN4ImageNet,
+        "SimpleCNN4ImageNet": SimpleCNN4ImageNet,
+        "SimpleCNN5": SimpleCNN5ImageNet,
+        "SimpleCNN5ImageNet": SimpleCNN5ImageNet,
+    }
+    if dataset == "imagenet" and model in imagenet_scnn:
+        image_model = imagenet_scnn[model]
+        if hasattr(args, "model"):
+            args.model = image_model.__name__
+        return image_model(
+            in_channels=channels, input_size=size, n_kernels=n_k, out_dim=out_dim, dropout=dropout, use_batchnorm=use_batchnorm
+        )
     if model == 'SimpleCNN':
         return SimpleCNN(
             in_channels=channels, input_size=size, n_kernels=n_k, out_dim=out_dim, dropout=dropout, use_batchnorm=use_batchnorm
@@ -783,6 +892,8 @@ def _run_eval_only(args):
 
     if args.dataset == 'tiny-imagenet':
         num_classes_total = 200
+    elif args.dataset == 'imagenet':
+        num_classes_total = 110
     elif args.dataset in ('cifar100', 'cifar10+cifar100'):
         num_classes_total = 100
         if args.dataset == 'cifar10+cifar100':
@@ -852,6 +963,7 @@ def _run_eval_only(args):
         (3, 32) if args.dataset in ['svhn', 'cifar10', 'cifar100', 'cifar10-100', 'cifar10+cifar100']
         else (3, 28) if args.dataset in ['mnist', 'mnist-emnist', 'emnist', 'fashion-mnist']
         else (3, 32) if args.dataset == 'tiny-imagenet'
+        else (3, 64) if args.dataset == 'imagenet'
         else (3, 224)
     )
 
@@ -1044,6 +1156,8 @@ def main():
     # Dataset dimensions
     if args.dataset == 'tiny-imagenet':
         num_classes_total = 200
+    elif args.dataset == 'imagenet':
+        num_classes_total = 110
     elif args.dataset == 'cifar100':
         num_classes_total = 100
     elif args.dataset == 'cifar10+cifar100':
@@ -1120,6 +1234,7 @@ def main():
         (3, 32) if args.dataset in ['svhn', 'cifar10', 'cifar100', 'cifar10-100', 'cifar10+cifar100']
         else (3, 28) if args.dataset in ['mnist', 'mnist-emnist', 'emnist', 'fashion-mnist']
         else (3, 32) if args.dataset == 'tiny-imagenet'
+        else (3, 64) if args.dataset == 'imagenet'
         else (3, 224)
     )
 
@@ -1144,7 +1259,12 @@ def main():
         # Bank built with deterministic transforms (positive_aug none) so tensors align with full-train order.
         # Missing file -> precompute here; present -> load from read_path (same as `python -m dataloading.precompute_openmix_banks`).
         if args.openmix_bank_rebuild or not read_path.is_file():
-            _full_kc = list(range(num_classes_total_for_dataset(args.dataset)))
+            _is_imagenet_bank = str(args.dataset).lower() == "imagenet"
+            _full_kc = list(IMAGENET_KNOWN_CLASSES) if _is_imagenet_bank else list(range(num_classes_total_for_dataset(args.dataset)))
+            bank_loader_args = copy.copy(args)
+            if _is_imagenet_bank:
+                bank_loader_args.pool = "canonical"
+                bank_loader_args.pool_version = "canonical"
             det_loader, _, _ = get_osr_centralized_loaders(
                 args.dataset,
                 args.datadir,
@@ -1153,7 +1273,7 @@ def main():
                 test_bs=256,
                 drop_last=False,
                 positive_aug="none",
-                args=args,
+                args=bank_loader_args,
             )
             perm_resolved = str(Path(args.permutation_path).resolve())
             print(f"Precomputing OpenMix negative bank (this may take a while) -> {write_path}")
@@ -1168,6 +1288,8 @@ def main():
                 num_stochastic_versions=int(args.openmix_bank_num_versions),
                 grid_size=int(args.grid_size),
                 perm_path=perm_resolved,
+                bank_dtype="float16" if str(args.dataset).lower() == "imagenet" else "float32",
+                dense_bank_row_indices=_is_imagenet_bank,
             )
             read_path = write_path
         else:
@@ -1176,9 +1298,9 @@ def main():
             payload = torch.load(read_path, map_location="cpu", weights_only=False)
         except TypeError:
             payload = torch.load(read_path, map_location="cpu")
-        if payload.get("bank_indexing") != "global_train":
+        if payload.get("bank_indexing") not in {"global_train", "canonical_train"}:
             print(
-                "Warning: OpenMix bank file has no bank_indexing=global_train (legacy layout?). "
+                "Warning: OpenMix bank file has no supported bank_indexing (legacy layout?). "
                 "Training expects global train indices; rebuild with --openmix_bank_rebuild if batches misalign."
             )
         bank_t = payload["bank"]
@@ -1208,6 +1330,9 @@ def main():
         except ValueError as e:
             raise SystemExit(f"openmix_bank_active_augs: {e}") from e
         args._openmix_bank_active_indices = active
+        args._openmix_bank_active_groups = _bank_active_aug_groups_for_dataset(
+            active, dataset=args.dataset, n_aug=n_aug
+        )
         valid_mask = payload.get("valid_mask")
         if valid_mask is not None:
             args._openmix_negative_bank_valid_mask = valid_mask.cpu()
@@ -1283,7 +1408,7 @@ def main():
             path_method = f"{method_saved}{mode_suffix}"
         else:
             path_method = f"{method_saved}{mode_suffix}" if has_negatives else method_saved
-        if str(args.dataset).lower() in ("cifar10-100", "mnist-emnist", "cifar10+cifar100", "tiny-imagenet") and str(getattr(args, "pool", "") or "").strip():
+        if str(args.dataset).lower() in ("cifar10-100", "mnist-emnist", "cifar10+cifar100", "tiny-imagenet", "imagenet") and str(getattr(args, "pool", "") or "").strip():
             pool_name = str(args.pool).strip()
             pool_ver = str(getattr(args, "pool_version", "") or "").strip()
             pool_key = f"pool_{pool_name}{pool_ver}".replace(" ", "_")

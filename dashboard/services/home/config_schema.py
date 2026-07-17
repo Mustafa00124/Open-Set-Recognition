@@ -19,6 +19,8 @@ from dashboard.pages.Home.constants import (
     MAIN_DEFAULT_MOMENTUM,
     MAIN_DEFAULT_OPTIMIZER,
 )
+from methods.negative_ablation import MNIST_NEGATIVE_ABLATION_METHODS
+from methods.positive_ablation import MNIST_POSITIVE_ABLATION_METHODS
 from study.workspaces import WORKSPACE_CONFIGS
 
 
@@ -62,12 +64,24 @@ def option_schema_dict(project_root: Path | str | None = None) -> dict[str, Any]
 def resolve_workspace_methods(workspace_key, selected_methods):
     """Translate workspace UI method aliases into executable training methods."""
     methods = list(selected_methods or [])
-    workspace_cfg = WORKSPACE_CONFIGS.get(workspace_key, {})
+    if workspace_key not in WORKSPACE_CONFIGS:
+        raise ValueError(f"Unknown workspace: {workspace_key}")
+    workspace_cfg = WORKSPACE_CONFIGS[workspace_key]
     alias_to_ablation = workspace_cfg.get("method_alias_to_ablation", {})
     ablation_to_train = workspace_cfg.get("ablation_to_train_method", {})
+    available = set(workspace_cfg.get("available_methods") or [])
+    if workspace_key == "negative_ablation":
+        available.update(MNIST_NEGATIVE_ABLATION_METHODS)
+    elif workspace_key == "positive_ablation":
+        available.update(MNIST_POSITIVE_ABLATION_METHODS)
     resolved = []
     for method in methods:
-        ablation_name = alias_to_ablation.get(method, method)
-        resolved.append(ablation_to_train.get(ablation_name, ablation_name))
+        if method in alias_to_ablation:
+            ablation_name = alias_to_ablation[method]
+        elif method in available or method == "none":
+            ablation_name = method
+        else:
+            raise ValueError(f"Unsupported method '{method}' for workspace '{workspace_key}'")
+        resolved.append(ablation_to_train[ablation_name] if ablation_name in ablation_to_train else ablation_name)
     return resolved
 

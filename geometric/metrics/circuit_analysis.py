@@ -217,6 +217,7 @@ def main():
         (3, 32) if dataset in ["svhn", "cifar10", "cifar10-100", "cifar100"] else
         (3, 28) if dataset in ["mnist", "fashion-mnist"] else
         (3, 32) if dataset == "tiny-imagenet" else
+        (3, 128) if dataset == "imagenet" else
         (3, 224)
     )
 
@@ -224,6 +225,7 @@ def main():
     out_dim = _out_dim_from_state_dict(state, default_k=len(known_classes))
     build_args = SimpleNamespace(
         model=model_name,
+        dataset=dataset,
         dropout=float(result_payload.get("dropout", 0.0)),
         use_batchnorm=int(result_payload.get("use_batchnorm", 1)),
     )
@@ -233,7 +235,7 @@ def main():
     model.to(device)
     model.eval()
 
-    dl_args = SimpleNamespace(method=path_method, model=model_name, dataset=dataset)
+    dl_args = SimpleNamespace(method=path_method, model=model_name, dataset=dataset, pool=result_payload.get("pool"), pool_version=result_payload.get("pool_version"))
     train_loader, test_loader, _ = get_osr_centralized_loaders(
         dataset=dataset,
         datadir=args.datadir,

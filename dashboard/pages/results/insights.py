@@ -3,6 +3,10 @@
 from dashboard.pages.results import config as _config
 globals().update(vars(_config))
 
+import numpy as np
+from functools import lru_cache
+from dataloading.imagenet_manifest import IMAGENET_KNOWN_CLASSES, IMAGENET_POOL_CLASSES
+
 def bind_context(ctx):
     globals().update(ctx)
 
@@ -438,6 +442,706 @@ def _effect_repetition_rows(df, targets, include_overall=True):
     return rows
 
 
+INSIGHT_DATASET_MODES = [
+    ("cifar", "CIFAR", ("cifar10-100", "cifar10+cifar100")),
+    ("mnist", "MNIST", ("mnist-emnist", "mnist+emnist")),
+    ("imagenet", "ImageNet", ("imagenet",)),
+]
+INSIGHT_DISTANCE_METRICS = {
+    "Centroid Euclidean": {"score_col": "euclidean_distance", "lower_is_closer": True},
+    "Centroid angular": {"score_col": "angular_distance", "lower_is_closer": True},
+}
+INSIGHT_SIDE_METRICS = {
+    "Neighborhood density k10": "neighborhood_density_k10",
+    "Neighborhood share k10": "neighborhood_neighbor_share_k10",
+    "Neighborhood purity k10": "neighborhood_purity_k10",
+    "Class margin k10": "class_margin_other_minus_same_k10",
+}
+INSIGHT_MODEL_FILTER = "SimpleCNN"
+
+
+def _insight_dataset_key(mode_key):
+    if mode_key == "cifar":
+        return "cifar10-100"
+    if mode_key == "mnist":
+        return "mnist-emnist"
+    if mode_key == "imagenet":
+        return "imagenet"
+    return str(mode_key)
+
+
+def _insight_known_dataset_key(mode_key):
+    if mode_key == "cifar":
+        return "cifar10"
+    if mode_key == "mnist":
+        return "mnist"
+    return _insight_dataset_key(mode_key)
+
+
+def _insight_known_unknown_dataset_key(mode_key):
+    if mode_key == "cifar":
+        return "cifar10-to-cifar100"
+    if mode_key == "mnist":
+        return "mnist-to-emnist"
+    return _insight_dataset_key(mode_key)
+
+
+def _insight_dataset_aliases(mode_key):
+    for key, _label, aliases in INSIGHT_DATASET_MODES:
+        if key == mode_key:
+            return {str(x).lower() for x in aliases}
+    return {str(mode_key).lower()}
+
+
+def _available_insight_modes(df):
+    present = {str(x).lower() for x in df.get("dataset", pd.Series(dtype=object)).dropna().unique().tolist()}
+    out = []
+    for key, label, aliases in INSIGHT_DATASET_MODES:
+        if present & {str(x).lower() for x in aliases}:
+            out.append((key, label))
+    return out or [(key, label) for key, label, _aliases in INSIGHT_DATASET_MODES]
+
+
+def _filter_insight_dataset(df, mode_key):
+    aliases = _insight_dataset_aliases(mode_key)
+    if "dataset" not in df.columns:
+        return df.iloc[0:0].copy()
+    return df[df["dataset"].astype(str).str.lower().isin(aliases)].copy()
+
+
+def _parse_known_classes(value):
+    if isinstance(value, (list, tuple, set)):
+        raw = value
+    else:
+        raw = str(value or "").replace(";", ",").split(",")
+    out = []
+    for item in raw:
+        val = _safe_int(str(item).strip())
+        if val is not None:
+            out.append(int(val))
+    return sorted(set(out))
+
+
+def _known_classes_for_row(row, mode_key):
+    pool = str(row.get("pool_base") or "").strip().upper()
+    if mode_key == "cifar" and pool in CIFAR10_100_POOL_CLASSES:
+        return sorted(CIFAR10_100_POOL_CLASSES[pool])
+    if mode_key == "imagenet":
+        return [int(c) for c in IMAGENET_POOL_CLASSES.get(pool, IMAGENET_KNOWN_CLASSES)]
+    return _parse_known_classes(row.get("known_classes"))
+
+
+def _insight_model_key_for_row(row):
+    display = str(row.get("model_display") or "").strip()
+    if display:
+        return MODEL_DISPLAY_TO_CANONICAL.get(display, display)
+    return _canonical_model_name(row.get("model"))
+
+
+def _class_label_for_insight(mode_key, class_idx):
+    dataset = _insight_dataset_key(mode_key)
+    try:
+        return _class_label_for_dataset(dataset, int(class_idx))
+    except Exception:
+        return str(class_idx)
+
+
+def _target_label_for_insight(target, df, mode_key):
+    if target == "Overall":
+        return "Overall unknown set"
+    try:
+        return _auroc_option_label(target, sorted(df["dataset"].dropna().astype(str).unique().tolist()))
+    except Exception:
+        return _class_label_for_insight(mode_key, target)
+
+
+def _pct_metric(value):
+    val = _safe_float(value)
+    if val is None or pd.isna(val):
+        return None
+    return float(val) * 100.0 if abs(float(val)) <= 1.5 else float(val)
+
+
+def _row_auroc_value(row, target):
+    if target == "Overall":
+        return _pct_metric(row.get("auroc"))
+    return _pct_metric(_target_auroc_value(row, target))
+
+
+def _row_csa_value(row):
+    return _pct_metric(row.get("cs_accuracy"))
+
+
+def _custom_source_kind_for_embedding(embedding_kind):
+    return "custom_ssl" if str(embedding_kind) == "custom_ssl" else "custom"
+
+
+@lru_cache(maxsize=64)
+def _custom_embedding_runs_for_mode(mode_key, embedding_kind, model_key=INSIGHT_MODEL_FILTER):
+    aliases = _insight_dataset_aliases(mode_key)
+    wanted_kind = str(embedding_kind)
+    rows = []
+    for run in discover_custom_model_runs(CUSTOM_DIVERSITY_RESULT_ROOT):
+        if str(run.get("dataset") or "").lower() not in aliases:
+            continue
+        if str(run.get("embedding_kind") or "custom_discriminative") != wanted_kind:
+            continue
+        run_model = _canonical_model_name(run.get("model"))
+        wanted_model = _canonical_model_name(model_key)
+        if model_key and run_model != wanted_model and not str(run_model).startswith(str(wanted_model)):
+            continue
+        rows.append(run)
+    return tuple(rows)
+
+
+def _custom_cache_key_candidates(task_kind, dataset_key, run, seed, embedding_kind):
+    source_kind = _custom_source_kind_for_embedding(embedding_kind)
+    max_options = (0, 128)
+    use_train_options = (False, True)
+    for max_images in max_options:
+        for use_train in use_train_options:
+            base = {
+                "dataset_key": str(dataset_key),
+                "use_train": bool(use_train),
+                "max_images_per_class": int(max_images),
+                "batch_size": 32,
+                "source_kind": source_kind,
+                "run_dir": str(run.get("run_dir")),
+                "seed": int(seed),
+            }
+            if task_kind == "semantic_inter":
+                key = {
+                    **base,
+                    "pairwise_target_samples": int(SEMANTIC_PAIRWISE_TARGET_SAMPLES),
+                    "pairwise_rng_seed": int(SEMANTIC_PAIRWISE_RNG_SEED),
+                    "metrics_version": SEMANTIC_INTER_CACHE_VERSION,
+                    "include_unknown_head": False,
+                }
+                yield key
+                if str(dataset_key) == "cifar10-to-cifar100":
+                    with_head = dict(key)
+                    with_head["include_unknown_head"] = True
+                    yield with_head
+            elif task_kind == "semantic_geometry":
+                yield {
+                    **base,
+                    "density_k": int(SEMANTIC_GEOMETRY_DENSITY_K),
+                    "purity_ks": list(SEMANTIC_GEOMETRY_PURITY_KS),
+                    "margin_k": int(SEMANTIC_GEOMETRY_MARGIN_K),
+                    "margin_anchor_samples_per_class": int(SEMANTIC_GEOMETRY_MARGIN_ANCHOR_SAMPLES_PER_CLASS),
+                    "margin_rng_seed": int(SEMANTIC_PAIRWISE_RNG_SEED),
+                    "metrics_version": SEMANTIC_GEOMETRY_CACHE_VERSION,
+                }
+
+
+def _load_first_custom_cache(task_kind, dataset_key, run, seed, embedding_kind):
+    for key in _custom_cache_key_candidates(task_kind, dataset_key, run, seed, embedding_kind):
+        cached = load_class_similarity_cache(task_kind, key)
+        if cached is not None:
+            return cached
+    return None
+
+
+@lru_cache(maxsize=64)
+def _custom_pair_lookups(mode_key, embedding_kind, value_col, model_key=INSIGHT_MODEL_FILTER):
+    lookups = []
+    dataset_keys = [_insight_known_dataset_key(mode_key), _insight_known_unknown_dataset_key(mode_key)]
+    for dataset_key in dict.fromkeys(dataset_keys):
+        for run in _custom_embedding_runs_for_mode(mode_key, embedding_kind, model_key):
+            for seed in run.get("seeds", []) or []:
+                cached = _load_first_custom_cache("semantic_inter", dataset_key, run, seed, embedding_kind)
+                if cached is None:
+                    continue
+                lookup = _pair_metric_lookup_from_rows(cached.get("pair_rows") or [], value_col)
+                if lookup:
+                    lookups.append((dataset_key, lookup))
+    return tuple(lookups)
+
+
+def _lookup_value_from_runs(lookups, dataset_key, a, b):
+    vals = []
+    for key, lookup in lookups:
+        if str(key) != str(dataset_key):
+            continue
+        val = lookup.get(_pair_key(a, b))
+        if val is not None and not pd.isna(val):
+            vals.append(float(val))
+    return float(pd.Series(vals, dtype=float).mean()) if vals else None
+
+
+def _pool_pairwise_similarity(classes, lookups, dataset_key):
+    vals = []
+    classes = [int(c) for c in classes]
+    for idx, a in enumerate(classes):
+        for b in classes[idx + 1 :]:
+            val = _lookup_value_from_runs(lookups, dataset_key, a, b)
+            if val is not None:
+                vals.append(float(val))
+    return float(pd.Series(vals, dtype=float).mean()) if vals else None
+
+
+def _available_unknown_targets_from_lookup(mode_key, lookups):
+    dataset_key = _insight_known_unknown_dataset_key(mode_key)
+    targets = set()
+    for key, lookup in lookups:
+        if str(key) != str(dataset_key):
+            continue
+        for a, b in lookup:
+            if int(a) >= 10:
+                targets.add(int(a))
+            if int(b) >= 10:
+                targets.add(int(b))
+    return sorted(targets)
+
+
+def _pool_unknown_similarity(classes, target, mode_key, lookups, target_ids=None):
+    dataset_key = _insight_known_unknown_dataset_key(mode_key)
+    classes = [int(c) for c in classes]
+    if target == "Overall":
+        targets = list(target_ids) if target_ids is not None else _available_unknown_targets_from_lookup(mode_key, lookups)
+    else:
+        t = _safe_int(target)
+        targets = [int(t)] if t is not None else []
+    vals = []
+    for cls in classes:
+        for target_idx in targets:
+            val = _lookup_value_from_runs(lookups, dataset_key, cls, target_idx)
+            if val is not None:
+                vals.append(float(val))
+    return float(pd.Series(vals, dtype=float).mean()) if vals else None
+
+
+@lru_cache(maxsize=128)
+def _custom_geometry_class_lookups(mode_key, embedding_kind, metric_key, model_key=INSIGHT_MODEL_FILTER):
+    dataset_keys = [_insight_known_dataset_key(mode_key), _insight_known_unknown_dataset_key(mode_key)]
+    lookups = []
+    for dataset_key in dict.fromkeys(dataset_keys):
+        for run in _custom_embedding_runs_for_mode(mode_key, embedding_kind, model_key):
+            for seed in run.get("seeds", []) or []:
+                cached = _load_first_custom_cache("semantic_geometry", dataset_key, run, seed, embedding_kind)
+                if cached is None:
+                    continue
+                rows = cached.get("class_rows") if isinstance(cached, dict) else cached
+                lookup = _class_metric_lookup_from_rows(rows or [], metric_key)
+                if lookup:
+                    lookups.append((dataset_key, lookup))
+    return tuple(lookups)
+
+
+def _pool_class_metric(classes, lookups, dataset_key):
+    vals = []
+    for cls in classes:
+        cls_vals = [float(lookup[int(cls)]) for key, lookup in lookups if str(key) == str(dataset_key) and int(cls) in lookup]
+        if cls_vals:
+            vals.append(float(pd.Series(cls_vals, dtype=float).mean()))
+    return float(pd.Series(vals, dtype=float).mean()) if vals else None
+
+
+def _insight_source_paths(df):
+    return [str(p) for p in df.get("json_path", pd.Series(dtype=object)).dropna().tolist()]
+
+
+def _insight_base_rows(df, mode_key, metric_label, target):
+    metric_spec = INSIGHT_DISTANCE_METRICS[metric_label]
+    target_lookups = _custom_pair_lookups(mode_key, "custom_discriminative", metric_spec["score_col"])
+    overall_unknown_targets = _available_unknown_targets_from_lookup(mode_key, target_lookups) if target == "Overall" else None
+    known_dataset = _insight_known_dataset_key(mode_key)
+    rows = []
+    within_cache = {}
+    unknown_cache = {}
+    class_metric_cache = {}
+    for _, row in df.iterrows():
+        classes = _known_classes_for_row(row, mode_key)
+        if len(classes) < 2:
+            continue
+        model_key = _insight_model_key_for_row(row)
+        discr_lookups = _custom_pair_lookups(mode_key, "custom_discriminative", metric_spec["score_col"], model_key)
+        ssl_geometry = {
+            label: _custom_geometry_class_lookups(mode_key, "custom_ssl", metric_key, model_key)
+            for label, metric_key in INSIGHT_SIDE_METRICS.items()
+        }
+        disc_geometry = {
+            "Discriminative " + label: _custom_geometry_class_lookups(
+                mode_key,
+                "custom_discriminative",
+                metric_key,
+                model_key,
+            )
+            for label, metric_key in {"Neighborhood density k10": "neighborhood_density_k10"}.items()
+        }
+        class_key = tuple(int(c) for c in classes)
+        within_key = (model_key, class_key)
+        if within_key not in within_cache:
+            within_cache[within_key] = _pool_pairwise_similarity(class_key, discr_lookups, known_dataset)
+        unknown_key = (model_key, class_key, str(target))
+        if unknown_key not in unknown_cache:
+            unknown_cache[unknown_key] = _pool_unknown_similarity(
+                class_key,
+                target,
+                mode_key,
+                discr_lookups,
+                target_ids=overall_unknown_targets,
+            )
+        pool = str(row.get("pool_base") or "").strip().upper()
+        item = {
+            "Dataset": DATASET_DISPLAY_NAMES.get(str(row.get("dataset")), str(row.get("dataset"))),
+            "Pool": pool,
+            "Variant": row.get("pool_variant"),
+            "Method": row.get("method_display"),
+            "Model": row.get("model_display"),
+            "Seed": row.get("seed"),
+            "Known classes": ", ".join(str(c) for c in classes),
+            "Within-known similarity": within_cache[within_key],
+            "Known-unknown similarity": unknown_cache[unknown_key],
+            "AUROC": _row_auroc_value(row, target),
+            "CSA": _row_csa_value(row),
+        }
+        for label, lookups in ssl_geometry.items():
+            cache_key = (model_key, class_key, f"SSL {label}")
+            if cache_key not in class_metric_cache:
+                class_metric_cache[cache_key] = _pool_class_metric(class_key, lookups, known_dataset)
+            item[f"SSL {label}"] = class_metric_cache[cache_key]
+        for label, lookups in disc_geometry.items():
+            cache_key = (model_key, class_key, label)
+            if cache_key not in class_metric_cache:
+                class_metric_cache[cache_key] = _pool_class_metric(class_key, lookups, known_dataset)
+            item[label] = class_metric_cache[cache_key]
+        rows.append(item)
+    return rows
+
+
+def _insight_cache_payload(df, mode_key, metric_label, target):
+    return {
+        "rows": _json_safe_records(_insight_base_rows(df, mode_key, metric_label, target)),
+    }
+
+
+def _insight_cached_payload(df, workspace_key, mode_key, section, metric_label, target, force_refresh):
+    filter_signature = _large_selected_filter_signature(df)
+    source_fingerprint = large_results_source_fingerprint(df)
+    params = {
+        "mode": mode_key,
+        "section": section,
+        "metric": metric_label,
+        "embedding": "SimpleCNN custom discriminative",
+        "target": target,
+    }
+    return _get_or_compute_large_pool_cache(
+        workspace_key,
+        filter_signature,
+        source_fingerprint,
+        table_type="clean_insights",
+        target=target,
+        effect=section,
+        params=params,
+        source_paths=_insight_source_paths(df),
+        force_recompute=force_refresh,
+        compute_fn=lambda: _insight_cache_payload(df, mode_key, metric_label, target),
+    )
+
+
+def _numeric_df(rows):
+    out = pd.DataFrame(rows or [])
+    for col in out.columns:
+        if col not in {"Dataset", "Pool", "Variant", "Method", "Model", "Known classes"}:
+            out[col] = pd.to_numeric(out[col], errors="ignore")
+    return out
+
+
+def _support_label(group):
+    seeds = group["Seed"].dropna().astype(str).nunique() if "Seed" in group.columns else 0
+    models = group["Model"].dropna().astype(str).nunique() if "Model" in group.columns else 0
+    return f"{seeds}/3 seeds, {models}/3 models, {len(group)} runs"
+
+
+def _summary_table(data, metric_cols):
+    if data.empty:
+        return pd.DataFrame()
+    rows = []
+    group_cols = ["Pool", "Variant", "Method"]
+    for keys, group in data.groupby(group_cols, dropna=False):
+        item = dict(zip(group_cols, keys))
+        item["Support"] = _support_label(group)
+        for col in metric_cols + ["AUROC", "CSA"]:
+            if col in group.columns:
+                vals = pd.to_numeric(group[col], errors="coerce").dropna()
+                item[col] = float(vals.mean()) if not vals.empty else None
+        rows.append(item)
+    out = pd.DataFrame(rows)
+    if out.empty:
+        return out
+    return out.sort_values(["Method", "Variant", "Pool"], kind="mergesort")
+
+
+def _correlation_rows(table, metric_cols):
+    rows = []
+    for metric_col in metric_cols:
+        if metric_col not in table.columns:
+            continue
+        for outcome_col in ("AUROC", "CSA"):
+            if outcome_col not in table.columns:
+                continue
+            pair_df = table[[metric_col, outcome_col]].apply(pd.to_numeric, errors="coerce").dropna()
+            if len(pair_df) < 3 or pair_df[metric_col].nunique() < 2 or pair_df[outcome_col].nunique() < 2:
+                continue
+            rows.append(
+                {
+                    "Predictor": metric_col,
+                    "Outcome": outcome_col,
+                    "Rows": int(len(pair_df)),
+                    "Pearson r": float(pair_df[metric_col].corr(pair_df[outcome_col], method="pearson")),
+                    "Spearman rho": float(pair_df[metric_col].corr(pair_df[outcome_col], method="spearman")),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _regression_rows(table, predictor_cols):
+    rows = []
+    for outcome_col in ("AUROC", "CSA"):
+        cols = list(predictor_cols) + [outcome_col]
+        if any(c not in table.columns for c in cols):
+            continue
+        work = table[cols].apply(pd.to_numeric, errors="coerce").dropna()
+        if len(work) < len(predictor_cols) + 2:
+            continue
+        x = work[predictor_cols].to_numpy(dtype=float)
+        y = work[outcome_col].to_numpy(dtype=float)
+        x_std = x.std(axis=0)
+        y_std = y.std()
+        if float(y_std) == 0.0 or np.any(x_std == 0.0):
+            continue
+        xz = (x - x.mean(axis=0)) / x_std
+        yz = (y - y.mean()) / y_std
+        design = np.column_stack([np.ones(len(xz)), xz])
+        beta, *_ = np.linalg.lstsq(design, yz, rcond=None)
+        pred = design @ beta
+        denom = float(np.sum((yz - yz.mean()) ** 2))
+        r2 = 1.0 - float(np.sum((yz - pred) ** 2)) / denom if denom > 0 else np.nan
+        for idx, pred_col in enumerate(predictor_cols, start=1):
+            rows.append(
+                {
+                    "Outcome": outcome_col,
+                    "Predictor": pred_col,
+                    "Std coefficient": float(beta[idx]),
+                    "Rows": int(len(work)),
+                    "R2": float(r2),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _format_insight_numbers(df):
+    out = df.copy()
+    for col in out.columns:
+        if col in {"Pool", "Variant", "Method", "Support", "Predictor", "Outcome", "Rows", "Known classes"}:
+            continue
+        if pd.api.types.is_numeric_dtype(out[col]):
+            out[col] = out[col].map(lambda v: "-" if v is None or pd.isna(v) else f"{float(v):.3f}")
+    return out
+
+
+def _insight_group_display_label(group_dim, value):
+    if group_dim == "Method":
+        display = {str(v).lower(): str(v) for v in METHOD_DISPLAY_ORDER}
+        return display.get(str(value).lower(), str(value))
+    return str(value)
+
+
+def _method_sort_key(value):
+    order = {str(v).lower(): i for i, v in enumerate(METHOD_DISPLAY_ORDER)}
+    return (order.get(str(value).lower(), len(order)), str(value).lower())
+
+
+def _available_method_options(table):
+    if "Method" not in table.columns:
+        return []
+    return sorted(table["Method"].dropna().astype(str).unique().tolist(), key=_method_sort_key)
+
+
+def _available_variant_options(table, method_value=None):
+    if "Variant" not in table.columns:
+        return []
+    work = table
+    if method_value is not None and "Method" in work.columns:
+        work = work[work["Method"].astype(str) == str(method_value)]
+    return sorted(work["Variant"].dropna().astype(str).unique().tolist(), key=lambda v: _dim_sort_key("pool_variant", v))
+
+
+def _render_selected_factor_table(data, metric_cols, key_prefix, *, regression_predictors=None):
+    if data.empty:
+        st.info("No rows are available for the current filters and embedding cache.")
+        return
+    table = _summary_table(data, metric_cols)
+    if table.empty:
+        st.info("No complete table rows are available for the current filters.")
+        return
+
+    methods = _available_method_options(table)
+    if not methods:
+        st.info("No method levels are available for the current table.")
+        return
+    method = st.radio(
+        "Method",
+        options=methods,
+        format_func=lambda v: _insight_group_display_label("Method", v),
+        horizontal=True,
+        key=f"{key_prefix}_method",
+    )
+    variants = _available_variant_options(table, method)
+    if not variants:
+        st.info("No variant levels are available for the selected method.")
+        return
+    variant = st.radio(
+        "Variant",
+        options=variants,
+        horizontal=True,
+        key=f"{key_prefix}_variant",
+    )
+
+    sub = table[
+        (table["Method"].astype(str) == str(method))
+        & (table["Variant"].astype(str) == str(variant))
+    ].copy()
+    st.markdown(f"### {_insight_group_display_label('Method', method)} | Variant {variant}")
+    if sub.empty:
+        st.info("No rows are available for this method and variant combination.")
+        return
+    st.dataframe(_format_insight_numbers(sub), use_container_width=True, hide_index=True)
+    corr = _correlation_rows(sub, metric_cols)
+    st.markdown("#### Pearson and Spearman correlation")
+    if corr.empty:
+        st.info("Not enough varying rows to compute correlations.")
+    else:
+        st.dataframe(_format_insight_numbers(corr), use_container_width=True, hide_index=True)
+    if regression_predictors:
+        st.markdown("#### Multivariable regression")
+        reg = _regression_rows(sub, regression_predictors)
+        if reg.empty:
+            st.info("Not enough complete, varying rows to fit the joint regression.")
+        else:
+            st.dataframe(_format_insight_numbers(reg), use_container_width=True, hide_index=True)
+
+
+def _render_similarity_section(data):
+    _render_selected_factor_table(data, ["Within-known similarity"], "clean_insights_within")
+
+
+def _target_options_for_mode(df, mode_key):
+    opts = _available_target_options(df)
+    if len(opts) > 1:
+        return opts
+    metric_spec = INSIGHT_DISTANCE_METRICS["Centroid Euclidean"]
+    lookups = _custom_pair_lookups(mode_key, "custom_discriminative", metric_spec["score_col"])
+    targets = _available_unknown_targets_from_lookup(mode_key, lookups)
+    return ["Overall"] + [str(t) for t in targets]
+
+
+def _render_known_unknown_section(df, data, mode_key, target):
+    _render_selected_factor_table(data, ["Known-unknown similarity"], "clean_insights_unknown")
+    if mode_key == "cifar":
+        st.markdown("### Pair-to-trio intervention AUROC deltas")
+        effect = st.radio(
+            "Intervention",
+            options=[label for label, _comparisons in EFFECT_OVERVIEW_GROUPS],
+            horizontal=True,
+            key="clean_insights_intervention_effect",
+        )
+        effect_lookup = dict(EFFECT_OVERVIEW_GROUPS)
+        rows = _effect_target_rows(df, [target], effect, effect_lookup[effect], include_overall=True)
+        if not rows:
+            st.info("No matched pair-to-trio intervention rows are available for this target and filter selection.")
+        else:
+            st.dataframe(_format_insight_numbers(pd.DataFrame(rows)), use_container_width=True, hide_index=True)
+    else:
+        st.info("Pair-to-trio intervention presets are currently defined for CIFAR pools only.")
+
+
+def _render_joint_section(data):
+    _render_selected_factor_table(
+        data,
+        ["Within-known similarity", "Known-unknown similarity"],
+        "clean_insights_joint",
+        regression_predictors=["Within-known similarity", "Known-unknown similarity"],
+    )
+
+
+def _render_side_metric_section(data):
+    metric_cols = [c for c in data.columns if c.startswith("SSL ") and pd.to_numeric(data[c], errors="coerce").notna().any()]
+    if not metric_cols:
+        st.info("No custom SSL neighborhood geometry cache was found for the current dataset.")
+        return
+    _render_selected_factor_table(data, metric_cols, "clean_insights_side")
+
+
+def _render_coverage_proxy_section(data):
+    metric_cols = [
+        c
+        for c in ["Discriminative Neighborhood density k10", "SSL Neighborhood density k10"]
+        if c in data.columns and pd.to_numeric(data[c], errors="coerce").notna().any()
+    ]
+    if not metric_cols:
+        st.info("No custom discriminative or custom SSL embedding geometry cache was found for coverage-style density analysis.")
+        return
+    st.caption(
+        "Coverage-style analysis uses neighborhood density from custom embedding geometry caches. "
+        "Lower density means points are more spread out on average."
+    )
+    _render_selected_factor_table(data, metric_cols, "clean_insights_coverage")
+
+
+def _render_coverage_section(df, mode_key):
+    try:
+        from dashboard.pages.results import geometry as results_geometry
+        gdf, warn = results_geometry._build_geometry_analytics_df(df)
+    except Exception as exc:
+        st.info(f"Coverage metrics could not be loaded: {type(exc).__name__}: {exc}")
+        return
+    if warn:
+        st.warning(warn)
+    if gdf is None or gdf.empty:
+        st.info("No run-level geometry rows are available for coverage analysis.")
+        return
+    merged = df.merge(
+        gdf,
+        on=["method_display", "dataset", "pool_base", "pool_variant", "model_display", "optimizer", "epochs", "batch_size", "cd_lr", "weight_decay", "momentum", "seed", "json_path"],
+        how="left",
+        suffixes=("", "_geom"),
+    )
+    rows = []
+    for _, row in merged.iterrows():
+        rows.append(
+            {
+                "Pool": str(row.get("pool_base") or "").strip().upper(),
+                "Variant": row.get("pool_variant"),
+                "Method": row.get("method_display"),
+                "Model": row.get("model_display"),
+                "Seed": row.get("seed"),
+                "Penultimate coverage": _safe_float(row.get("penultimate__coverage")),
+                "DINO coverage": _safe_float(row.get("dino__coverage")),
+                "Penultimate spread": _safe_float(row.get("penultimate__within_class_spread")),
+                "DINO/Penultimate coverage-spread ratio": _safe_float(row.get("dino_penultimate__coverage_over_penultimate_spread")),
+                "AUROC": _row_auroc_value(row, "Overall"),
+                "CSA": _row_csa_value(row),
+            }
+        )
+    data = _numeric_df(rows)
+    metric_cols = [
+        c
+        for c in [
+            "Penultimate coverage",
+            "DINO coverage",
+            "Penultimate spread",
+            "DINO/Penultimate coverage-spread ratio",
+        ]
+        if c in data.columns and data[c].notna().any()
+    ]
+    if not metric_cols:
+        st.info("No coverage/spread values were present in the run-level geometry JSON files.")
+        return
+    _render_selected_factor_table(data, metric_cols, "clean_insights_run_coverage")
+
+
 def _render_pool_insights(df, workspace_key="main_experiments"):
     if "cifar10-100" not in set(df["dataset"].dropna().astype(str)):
         st.info("Target-specific pool insights are currently available for CIFAR10+100 runs.")
@@ -613,111 +1317,88 @@ def _render_pool_insights(df, workspace_key="main_experiments"):
 
 
 def _render_insights(df, workspace_key="main_experiments"):
-    insight_pages = ["Pool insights", "Diversity relationships", "Ranking"]
-    selected_insight = st.radio(
-        "Insight view",
-        options=insight_pages,
+    modes = _available_insight_modes(df)
+    mode_key = st.radio(
+        "Dataset mode",
+        options=[key for key, _label in modes],
+        format_func=lambda k: dict(modes).get(k, str(k)),
         horizontal=True,
-        key="large_insight_view",
+        key="clean_insights_dataset_mode",
     )
-    if selected_insight == "Pool insights":
-        _render_pool_insights(df, workspace_key=workspace_key)
-        return
-    if selected_insight == "Diversity relationships":
-        _render_relationship_models(df, workspace_key=workspace_key)
+    scoped = _filter_insight_dataset(df, mode_key)
+    if scoped.empty:
+        st.info("No rows for the selected dataset mode under the current sidebar filters.")
         return
 
-    st.caption("High-level summaries for the current filter selection.")
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Runs", f"{len(df)}")
-    c2.metric("Methods", f"{df['method_display'].nunique()}")
-    c3.metric("Pools", f"{df['pool_base'].nunique()}")
-    c4.metric("Models", f"{df['model_display'].nunique()}")
+    c1.metric("Runs", f"{len(scoped)}")
+    c2.metric("Methods", f"{scoped['method_display'].nunique()}")
+    c3.metric("Pools", f"{scoped['pool_base'].nunique()}")
+    c4.metric("Models", f"{scoped['model_display'].nunique()}")
 
-    metric_labels = [label for key, label in METRIC_SPECS if key != "wall_time_seconds"]
-    selected_metric_label = st.radio("Ranking metric", options=metric_labels, horizontal=True, key="large_insight_metric")
-    metric_key = next(key for key, label in METRIC_SPECS if label == selected_metric_label)
-    work = df[df[metric_key].notna()].copy()
-    if work.empty:
-        st.info("No rows available for the selected ranking metric.")
+    metric_label = st.radio(
+        "Similarity distance",
+        options=list(INSIGHT_DISTANCE_METRICS.keys()),
+        horizontal=True,
+        key="clean_insights_distance_metric",
+    )
+    st.caption(
+        "Main similarity uses SimpleCNN custom discriminative penultimate embeddings. "
+        "Support is shown as observed seeds and models against the expected 3 seeds and 3 models."
+    )
+
+    target_options = _target_options_for_mode(scoped, mode_key)
+    section = st.radio(
+        "Insight section",
+        options=[
+            "Within-known similarity",
+            "Known-unknown similarity",
+            "Joint similarity regression",
+            "Neighborhood side metrics",
+            "Coverage",
+        ],
+        horizontal=True,
+        key="clean_insights_section",
+    )
+    if section in {"Known-unknown similarity", "Joint similarity regression"}:
+        target = st.selectbox(
+            "Unknown AUROC target",
+            options=target_options,
+            key="clean_insights_unknown_target",
+            format_func=lambda t: _target_label_for_insight(t, scoped, mode_key),
+        )
+    else:
+        target = "Overall"
+
+    force_refresh = st.button("Refresh Insights Cache", key="clean_insights_refresh_cache")
+
+    payload, from_cache = _insight_cached_payload(
+        scoped,
+        workspace_key,
+        mode_key,
+        section,
+        metric_label,
+        target,
+        force_refresh,
+    )
+    _render_cache_status(from_cache)
+    data = _numeric_df(payload.get("rows") or [])
+    if data.empty:
+        st.info(
+            "No insight rows were produced. Check that SimpleCNN custom discriminative class-similarity cache exists "
+            "for this dataset mode."
+        )
         return
 
-    agg = (
-        work.groupby(
-            ["method_display", "dataset", "pool_base", "pool_variant", "model_display", "optimizer", "epochs", "batch_size", "cd_lr", "weight_decay", "momentum"],
-            dropna=False,
-        )[metric_key]
-        .agg(["mean", "std", "count"])
-        .reset_index()
-    )
-    agg["display"] = agg.apply(
-        lambda r: format_run_cell_mean_std(metric_key, r["mean"], r["std"] if r["count"] > 1 else 0.0, int(r["count"])),
-        axis=1,
-    )
-    ascending = metric_is_lower_better(metric_key)
-    agg = agg.sort_values(["mean"], ascending=ascending, kind="mergesort")
-    st.markdown(f"**Top runs by {selected_metric_label}** ({metric_direction_word(metric_key)})")
-    st.dataframe(
-        agg[
-            [
-                "method_display",
-                "dataset",
-                "pool_base",
-                "pool_variant",
-                "model_display",
-                "optimizer",
-                "epochs",
-                "batch_size",
-                "cd_lr",
-                "weight_decay",
-                "momentum",
-                "display",
-            ]
-        ].rename(
-            columns={
-                "method_display": "Method",
-                "dataset": "Dataset",
-                "pool_base": "Pool",
-                "pool_variant": "Pool variant",
-                "model_display": "Model",
-                "optimizer": "Optimizer",
-                "epochs": "Epochs",
-                "batch_size": "BS",
-                "cd_lr": "LR",
-                "weight_decay": "WD",
-                "momentum": "Momentum",
-                "display": selected_metric_label,
-            }
-        ),
-        use_container_width=True,
-        hide_index=True,
-    )
-
-    per_pool = (
-        work.groupby(["pool_base", "pool_variant"], dropna=False)[metric_key]
-        .agg(["mean", "std", "count"])
-        .reset_index()
-    )
-    per_pool["display"] = per_pool.apply(
-        lambda r: format_run_cell_mean_std(metric_key, r["mean"], r["std"] if r["count"] > 1 else 0.0, int(r["count"])),
-        axis=1,
-    )
-    per_pool = per_pool.sort_values(
-        ["pool_variant", "pool_base"],
-        key=lambda s: s.map(lambda v: _dim_sort_key("pool_variant" if s.name == "pool_variant" else "pool_base", v)),
-    )
-    st.markdown(f"**Pool summary by {selected_metric_label}**")
-    st.dataframe(
-        per_pool.rename(
-            columns={
-                "pool_base": "Pool",
-                "pool_variant": "Pool variant",
-                "display": selected_metric_label,
-                "count": "Runs",
-            }
-        )[["Pool", "Pool variant", selected_metric_label, "Runs"]],
-        use_container_width=True,
-        hide_index=True,
-    )
+    if section == "Within-known similarity":
+        _render_similarity_section(data)
+    elif section == "Known-unknown similarity":
+        _render_known_unknown_section(scoped, data, mode_key, target)
+    elif section == "Joint similarity regression":
+        _render_joint_section(data)
+    elif section == "Neighborhood side metrics":
+        _render_side_metric_section(data)
+    else:
+        _render_coverage_proxy_section(data)
 
 

@@ -1,12 +1,60 @@
 """Method presets for positive-augmentation ablations."""
 
-POSITIVE_ABLATION_METHODS = [
-    "p_original",
-    "pos",
+CIFAR_POSITIVE_ABLATION_METHODS = [
+    "Basic",
+    "p_legacy",
+    "p_ra",
+    "p_ra2",
+    "p_ra3",
+    "p_ra4",
+    "p_ra5",
     "p_duplicate",
+    "p_autocontrast",
+    "p_equalize",
+    "p_invert",
+    "p_posterize",
+    "p_solarize",
+    "p_solarize_add",
+    "p_color",
+    "p_contrast",
+    "p_brightness",
+    "p_sharpness",
+    "p_shear_x",
+    "p_shear_y",
+    "p_cutout_abs",
     "p_rotate",
     "p_translate_x",
     "p_translate_y",
+    "p_translate",
+    "p_rotate_translate",
+]
+
+# Default/non-MNIST positive ablation methods. Kept under the legacy name because
+# workspaces import POSITIVE_ABLATION_METHODS.
+POSITIVE_ABLATION_METHODS = CIFAR_POSITIVE_ABLATION_METHODS
+
+MNIST_POSITIVE_ABLATION_METHODS = [
+    "Basic",
+    "p_legacy",
+    "p_ra",
+    "p_ra2",
+    "p_ra3",
+    "p_ra4",
+    "p_ra5",
+    "p_duplicate",
+    "p_autocontrast",
+    "p_equalize",
+    "p_invert",
+    "p_posterize",
+    "p_solarize",
+    "p_solarize_add",
+    "p_color",
+    "p_contrast",
+    "p_brightness",
+    "p_sharpness",
+    "p_shear",
+    "p_cutout",
+    "p_rotate",
     "p_translate",
     "p_rotate_translate",
 ]

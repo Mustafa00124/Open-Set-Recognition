@@ -38,12 +38,12 @@ def render():
     st.title("Results")
     st.caption(
         "Analytics for CIFAR10+100 and MNIST+EMNIST letters. "
-        "This page mirrors the small-results workflow, but replaces known-class factors with pool and pool variant."
     )
     ctx = _collect_context()
     _bind_modules(ctx)
 
     selected_workspace = loading._select_large_workspace()
+    snapshot_metadata = loading._render_results_snapshot_controls(selected_workspace)
     data_df, roots = loading._load_large_runs(selected_workspace)
     if not roots:
         cfg = config.LARGE_WORKSPACE_CONFIGS.get(selected_workspace, {})
@@ -53,7 +53,10 @@ def render():
             st.caption("Expected one of: " + " | ".join(expected))
         st.stop()
     if data_df.empty:
-        st.info("No large results found yet.")
+        if snapshot_metadata is None:
+            st.info("No cached Results snapshot found. Use `Refresh Results Snapshot` in the sidebar to scan result JSONs once.")
+        else:
+            st.info("The cached Results snapshot is empty. Refresh it after result files are available.")
         st.stop()
     data_df = data_df[data_df["dataset"].astype(str).isin(config.LARGE_DATASETS_FIXED)].copy()
     if data_df.empty:
@@ -68,7 +71,12 @@ def render():
     result_subpages = ["Tables", "Graphs", "Insights", "Cache"]
     selected_results_subpage = st.radio("Results subpage", options=result_subpages, horizontal=True)
     if selected_results_subpage == "Tables":
-        tables._render_tables(filtered)
+        try:
+            tables._render_tables(filtered, workspace_key=selected_workspace)
+        except TypeError as exc:
+            if "workspace_key" not in str(exc):
+                raise
+            tables._render_tables(filtered)
     elif selected_results_subpage == "Graphs":
         graphs._render_graphs(filtered, workspace_key=selected_workspace)
     elif selected_results_subpage == "Insights":

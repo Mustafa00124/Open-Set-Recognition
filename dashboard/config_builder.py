@@ -7,6 +7,7 @@ import random
 from collections import defaultdict
 
 from study.known_layouts import resolve_known_classes_value
+from dataloading.imagenet_manifest import IMAGENET_DUMMY_POOLS, IMAGENET_POOL_CLASSES, imagenet_known_classes_value
 
 
 _DATASET_ALIASES = {
@@ -24,6 +25,10 @@ _DATASET_ALIASES = {
     "mnist-emnist-letters": "mnist-emnist",
     "tiny_imagenet": "tiny-imagenet",
     "tinyimagenet": "tiny-imagenet",
+    "imagenet64": "imagenet",
+    "imagenet-64": "imagenet",
+    "imagenet128": "imagenet",
+    "imagenet-128": "imagenet",
 }
 
 _LARGE_VARIANT_MAX_PER_CLASS = {"1": 4800, "2": 2000, "3": 800, "4": 100}
@@ -41,6 +46,14 @@ _CIFAR10_100_POOL_KNOWN = {
     "k": ("K", "6,8"),
     "l": ("L", "1,9"),
     "m": ("M", "0,1"),
+    "n": ("N", "1,4"),
+    "o": ("O", "2,3,5"),
+    "p": ("P", "2,4,7"),
+    "q": ("Q", "0,2,5"),
+    "r": ("R", "2,6,8"),
+    "s": ("S", "1,3,5"),
+    "t": ("T", "1,4,7"),
+    "u": ("U", "1,6,8"),
 }
 CIFAR10_100_PRESETS = {
     f"preset:c10p100_pool_{pool_key}_v{version}": {
@@ -66,16 +79,27 @@ CIFAR10_100_PRESETS.update({
 
 _MNIST_EMNIST_POOL_KNOWN = {
     "a": ("A", "0,1,2,3,4,5,6,7,8,9"),
-    "b": ("B", "0,3,6,8,9"),
-    "c": ("C", "1,2,4,5,7"),
-    "d": ("D", "3,8"),
-    "e": ("E", "3,8,9"),
-    "f": ("F", "1,7"),
-    "g": ("G", "1,4,7"),
-    "h": ("H", "0,6"),
-    "i": ("I", "0,9"),
-    "j": ("J", "1,4,7"),
-    "k": ("K", "1,2,4"),
+    "b": ("B", "3,5"),
+    "c": ("C", "8,9"),
+    "d": ("D", "3,9"),
+    "e": ("E", "1,3"),
+    "f": ("F", "6,7"),
+    "g": ("G", "3,4"),
+    "h": ("H", "3,5,7"),
+    "i": ("I", "7,8,9"),
+    "j": ("J", "3,7,9"),
+    "k": ("K", "1,3,7"),
+    "l": ("L", "3,4,7"),
+    "m": ("M", "3,4,5"),
+    "n": ("N", "4,8,9"),
+    "o": ("O", "3,4,9"),
+    "p": ("P", "1,3,4"),
+    "q": ("Q", "4,6,7"),
+    "r": ("R", "3,5,8"),
+    "s": ("S", "3,8,9"),
+    "t": ("T", "1,3,8"),
+    "u": ("U", "6,7,8"),
+    "v": ("V", "3,4,8"),
 }
 MNIST_EMNIST_PRESETS = {
     f"preset:mnistemnist_pool_{pool_key}_v{version}": {
@@ -127,6 +151,35 @@ HP_C10C100_PRESETS = {
     }
     for pool_key, c100_classes in _HP_C10C100_C100_CLASSES.items()
 }
+
+IMAGENET_VARIANTS = {
+    "v1000": {"max_train_per_class": 1000, "max_test_per_class": 300},
+    "v500": {"max_train_per_class": 500, "max_test_per_class": 300},
+}
+IMAGENET_PRESETS = {
+    f"preset:imagenet_pool_{pool_key.lower()}_{variant}": {
+        "known": ",".join(str(c) for c in IMAGENET_POOL_CLASSES.get(pool_key, IMAGENET_POOL_CLASSES["A"])),
+        "pool": pool_key,
+        "version": variant,
+        **variant_meta,
+    }
+    for pool_key in IMAGENET_DUMMY_POOLS
+    for variant, variant_meta in IMAGENET_VARIANTS.items()
+}
+IMAGENET_PRESETS.update({
+    "preset:imagenet_v1000": {
+        "known": imagenet_known_classes_value(),
+        "pool": "A",
+        "version": "v1000",
+        **IMAGENET_VARIANTS["v1000"],
+    },
+    "preset:imagenet_v500": {
+        "known": imagenet_known_classes_value(),
+        "pool": "A",
+        "version": "v500",
+        **IMAGENET_VARIANTS["v500"],
+    },
+})
 
 
 def normalize_dataset_name(dataset):
@@ -195,6 +248,16 @@ def _resolve_large_preset(dataset, known_spec):
             }
     if dataset == "cifar10+cifar100":
         meta = HP_C10C100_PRESETS.get(token)
+        if meta is not None:
+            return {
+                "known_classes": meta["known"],
+                "max_train_samples_per_known_class": int(meta.get("max_train_per_class", 0) or 0),
+                "max_test_samples_per_known_class": int(meta.get("max_test_per_class", 0) or 0),
+                "pool": str(meta.get("pool", "")).strip(),
+                "pool_version": str(meta.get("version", "")).strip(),
+            }
+    if dataset == "imagenet":
+        meta = IMAGENET_PRESETS.get(token)
         if meta is not None:
             return {
                 "known_classes": meta["known"],
@@ -452,6 +515,15 @@ def build_configs(
                     "max_test_samples_per_known_class": 0,
                     "pool": "A",
                     "pool_version": "1",
+                }]
+            if dataset == "imagenet" and not resolved_known_entries:
+                meta = IMAGENET_PRESETS["preset:imagenet_v1000"]
+                resolved_known_entries = [{
+                    "known_classes": meta["known"],
+                    "max_train_samples_per_known_class": int(meta["max_train_per_class"]),
+                    "max_test_samples_per_known_class": int(meta["max_test_per_class"]),
+                    "pool": meta["pool"],
+                    "pool_version": meta["version"],
                 }]
             for known_entry in resolved_known_entries:
                 known_classes = known_entry["known_classes"]

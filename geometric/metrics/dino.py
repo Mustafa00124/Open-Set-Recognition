@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from geometric import analysis as _geometry
+from geometric import learned_metrics as _geometry
 
 
 load_dino_embedding_backend = _geometry.load_dino_embedding_backend

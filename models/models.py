@@ -1,3 +1,6 @@
+"""
+Models for the OSR experiments.
+"""
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -423,6 +426,168 @@ class SimpleCNN5(nn.Module):
         print("All layers unfrozen.")
 
 
+class _SimpleCNNImageNetBase(nn.Module):
+    """SimpleCNN-family ImageNet variant with bounded FC size via adaptive pooling."""
+
+    conv_channels: tuple[int, ...] = ()
+    pool_after: tuple[bool, ...] = ()
+
+    def __init__(self, in_channels=3, input_size=64, n_kernels=16, out_dim=1, dropout=0.0, use_batchnorm=True):
+        super().__init__()
+        use_batchnorm = bool(use_batchnorm)
+        self.pool = nn.MaxPool2d(2, 2)
+        self.final_pool = nn.AdaptiveAvgPool2d((4, 4))
+        convs = []
+        bns = []
+        c_in = in_channels
+        for mult in self.conv_channels:
+            c_out = int(mult * n_kernels)
+            convs.append(nn.Conv2d(c_in, c_out, kernel_size=3, stride=1, padding=1))
+            bns.append(nn.BatchNorm2d(c_out) if use_batchnorm else nn.Identity())
+            c_in = c_out
+        self.convs = nn.ModuleList(convs)
+        self.bns = nn.ModuleList(bns)
+        with torch.no_grad():
+            was_training = self.training
+            self.eval()
+            try:
+                x = torch.zeros(1, in_channels, input_size, input_size)
+                x = self._features(x)
+                flattened_size = x.view(1, -1).size(1)
+            finally:
+                self.train(was_training)
+        self.latent_dim = 120
+        self.fc1 = nn.Linear(flattened_size, self.latent_dim)
+        self.bn_fc = nn.BatchNorm1d(self.latent_dim) if use_batchnorm else nn.Identity()
+        self.dropout = nn.Dropout(float(dropout))
+        self.classifier = nn.Linear(self.latent_dim, out_dim)
+        self.size = input_size
+        self.channels = in_channels
+        self.n_kernels = n_kernels
+        self.out_dim = out_dim
+        self.use_batchnorm = use_batchnorm
+
+    @property
+    def conv1(self):
+        return self.convs[0]
+
+    @property
+    def bn1(self):
+        return self.bns[0]
+
+    @property
+    def conv2(self):
+        return self.convs[1]
+
+    @property
+    def bn2(self):
+        return self.bns[1]
+
+    @property
+    def conv3(self):
+        return self.convs[2]
+
+    @property
+    def bn3(self):
+        return self.bns[2]
+
+    @property
+    def conv4(self):
+        return self.convs[3]
+
+    @property
+    def bn4(self):
+        return self.bns[3]
+
+    @property
+    def conv5(self):
+        return self.convs[4]
+
+    @property
+    def bn5(self):
+        return self.bns[4]
+
+    def _features(self, x):
+        for conv, bn, do_pool in zip(self.convs, self.bns, self.pool_after):
+            x = F.relu(bn(conv(x)))
+            if do_pool:
+                x = self.pool(x)
+        return self.final_pool(x)
+
+    def produce_feature(self, x):
+        x = self._features(x)
+        x = x.view(x.size(0), -1)
+        x = F.relu(self.bn_fc(self.fc1(x)))
+        return x
+
+    def forward(self, x):
+        return self.classifier(self.dropout(self.produce_feature(x)))
+
+    def _conv_param_modules(self):
+        return list(self.convs) + list(self.bns)
+
+    def freeze_feature_extractor(self):
+        for m in self._conv_param_modules() + [self.fc1, self.bn_fc]:
+            for p in m.parameters():
+                p.requires_grad = False
+        print("Feature extractor frozen.")
+
+    def unfreeze_feature_extractor(self):
+        for m in self._conv_param_modules() + [self.fc1, self.bn_fc]:
+            for p in m.parameters():
+                p.requires_grad = True
+        print("Feature extractor unfrozen.")
+
+    def freeze_conv_layers(self):
+        for m in self._conv_param_modules():
+            for p in m.parameters():
+                p.requires_grad = False
+        print("Conv layers frozen.")
+
+    def unfreeze_conv_layers(self):
+        for m in self._conv_param_modules():
+            for p in m.parameters():
+                p.requires_grad = True
+        print("Conv layers unfrozen.")
+
+    def freeze_all_layers(self):
+        self.freeze_feature_extractor()
+        for p in self.classifier.parameters():
+            p.requires_grad = False
+        print("All layers frozen.")
+
+    def unfreeze_all_layers(self):
+        self.unfreeze_feature_extractor()
+        for p in self.classifier.parameters():
+            p.requires_grad = True
+        print("All layers unfrozen.")
+
+
+class SimpleCNNImageNet(_SimpleCNNImageNetBase):
+    conv_channels = (1,)
+    pool_after = (True,)
+
+
+class SimpleCNN2ImageNet(_SimpleCNNImageNetBase):
+    conv_channels = (1, 2)
+    pool_after = (True, True)
+
+
+class SimpleCNN3ImageNet(_SimpleCNNImageNetBase):
+    conv_channels = (1, 3, 6)
+    pool_after = (True, True, True)
+
+
+class SimpleCNN4ImageNet(_SimpleCNNImageNetBase):
+    conv_channels = (1, 3, 8, 16)
+    pool_after = (True, True, True, True)
+
+
+class SimpleCNN5ImageNet(_SimpleCNNImageNetBase):
+    conv_channels = (1, 3, 8, 16, 32)
+    pool_after = (True, True, True, True, False)
+
+
 _VGG_CFG = {
     # Keys match torchvision naming: A=VGG11, B=VGG13, D=VGG16
     "A": [64, "M", 128, "M", 256, 256, "M", 512, 512, "M", 512, 512, "M"],
@@ -735,6 +900,11 @@ __all__ = [
     "SimpleCNN3",
     "SimpleCNN4",
     "SimpleCNN5",
+    "SimpleCNNImageNet",
+    "SimpleCNN2ImageNet",
+    "SimpleCNN3ImageNet",
+    "SimpleCNN4ImageNet",
+    "SimpleCNN5ImageNet",
     "VGG11BN",
     "VGG13BN",
     "VGG16BN",

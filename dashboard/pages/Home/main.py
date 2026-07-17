@@ -1,6 +1,8 @@
-"""
-OSR Experiment Dashboard - Experiment -> Sweep -> Queue hierarchy.
-Experiment = one main.py run. Sweep = collection of experiments from one config. Queue = ordered sweeps (sequential). Multiple queues run in parallel.
+"""Streamlit composition root for the Home dashboard.
+
+It supplies UI-only helpers to the sidebar and queue panels. Queue, sweep,
+and configuration behavior is delegated to ``dashboard.services.home``; the
+service bindings near the end of this module are the rendered panels' queue API.
 """
 import os
 import sys
@@ -74,6 +76,14 @@ except ImportError:
     _aug_utils = _import_local_module("dashboard_aug_preview_utils_local", DASHBOARD_DIR / "lib" / "augmentation_preview_utils.py")
     _clear_viz_bank_cache = _aug_utils.clear_viz_bank_cache
 try:
+    from methods.negative_ablation import MNIST_NEGATIVE_ABLATION_METHODS
+except ImportError:
+    MNIST_NEGATIVE_ABLATION_METHODS = ["Basic", "n_mixup", "n_shuffle", "n_bnw", "n_mixup_shuffle", "n_mixup_bnw", "n_shuffle_bnw", "n_mixup_shuffle_bnw"]
+try:
+    from methods.positive_ablation import MNIST_POSITIVE_ABLATION_METHODS
+except ImportError:
+    MNIST_POSITIVE_ABLATION_METHODS = ["Basic", "p_legacy", "p_ra", "p_ra2", "p_ra3", "p_ra4", "p_ra5", "p_duplicate", "p_autocontrast", "p_equalize", "p_invert", "p_posterize", "p_solarize", "p_solarize_add", "p_color", "p_contrast", "p_brightness", "p_sharpness", "p_shear", "p_cutout", "p_rotate", "p_translate", "p_rotate_translate"]
+try:
     from study.workspaces import WORKSPACE_CONFIGS, workspace_keys, workspace_for_result_dir
 except ImportError:
     WORKSPACE_CONFIGS = {
@@ -109,6 +119,7 @@ except ImportError:
             "result_dir": "results/negative_ablation/large",
             "result_scan_dir": "results/negative_ablation",
             "available_methods": [
+                "Basic",
                 "n_cutout",
                 "n_cutmix",
                 "n_mixup",
@@ -125,7 +136,8 @@ except ImportError:
                 "n_pool4_cm_mu_sh",
                 "n_pool4_co_cm_mu_sh",
             ],
-            "default_methods": ["n_shuffle"],
+            "default_methods": ["Basic", "n_shuffle"],
+            "method_alias_to_ablation": {"Basic": "none"},
         },
     }
 
@@ -137,273 +149,6 @@ except ImportError:
             if cfg["result_dir"] == path:
                 return key
         return "main_experiments"
-
-
-def resolve_workspace_methods(workspace_key, selected_methods):
-    """Translate workspace UI method aliases into executable training methods."""
-    methods = list(selected_methods or [])
-    workspace_cfg = WORKSPACE_CONFIGS.get(workspace_key, {})
-    alias_to_ablation = workspace_cfg.get("method_alias_to_ablation", {})
-    ablation_to_train = workspace_cfg.get("ablation_to_train_method", {})
-    resolved = []
-    for m in methods:
-        ablation_name = alias_to_ablation.get(m, m)
-        resolved.append(ablation_to_train.get(ablation_name, ablation_name))
-    return resolved
-
-
-def _collect_sweep_inputs(
-    selected_workspace,
-    methods_state_key,
-    grid_size_list_str,
-    neg_integration_list_str,
-    contrastive_lambda_list_str,
-    contrastive_margin_list_str,
-    ssl_method,
-    ssl_epochs,
-    ssl_lr,
-    ssl_weight_decay,
-    ssl_temperature,
-    ssl_mask_ratio,
-    ssl_mask_block_size,
-    ssl_freeze_backbone,
-    config_save_results,
-    config_save_classifier,
-    save_sample_images,
-    config_result_dir,
-    device,
-    datadir,
-    dropout_list_str,
-    label_smoothing_list_str,
-    sampling_mode_list_str,
-    use_batchnorm_list_str,
-):
-    """Read the current sidebar selections into a plain dict."""
-    dataset_list = list(st.session_state.get("config_selected_datasets", []))
-    selected_method_list = list(st.session_state.get(methods_state_key, []))
-    method_list = resolve_workspace_methods(selected_workspace, selected_method_list)
-    init_seed_list = list(st.session_state.get("config_seed_list", [2]))
-    known_classes_list_str = " ".join(str(x) for x in st.session_state.get("config_known_classes_list", ["5_known/variant1"]))
-    epochs_classifier_list = [int(x) for x in st.session_state.get("config_epochs_list", MAIN_DEFAULT_EPOCHS)]
-    batchsize_list = list(st.session_state.get("config_batch_size_selected", [64]))
-    cd_lr_list = [float(x) for x in st.session_state.get("config_lr_list", MAIN_DEFAULT_LR)]
-    weight_decay_list = [float(x) for x in st.session_state.get("config_weight_decay_list", [0.0])]
-    dropout_list = [float(x) for x in st.session_state.get("config_dropout_list", [0.0])]
-    label_smoothing_list = [float(x) for x in st.session_state.get("config_label_smoothing_list", [0.0])]
-    sampling_mode_list = [str(x) for x in st.session_state.get("config_sampling_mode_list", ["uniform"])]
-    use_batchnorm_list = [int(x) for x in st.session_state.get("config_use_batchnorm_list", [1])]
-    model_list = list(st.session_state.get("config_model_selected", ["SimpleCNN2"]))
-    optimizer_list = list(st.session_state.get("config_optimizer_selected", MAIN_DEFAULT_OPTIMIZER))
-    momentum_list = list(st.session_state.get("config_momentum_selected", MAIN_DEFAULT_MOMENTUM)) if "sgd" in optimizer_list else list(MAIN_DEFAULT_MOMENTUM)
-    grid_size_list = config_builder.parse_int_list(grid_size_list_str)
-    neg_integration_list = config_builder.parse_str_list(neg_integration_list_str)
-    contrastive_lambda_list = config_builder.parse_float_list(contrastive_lambda_list_str)
-    contrastive_margin_list = config_builder.parse_float_list(contrastive_margin_list_str)
-    compute_bls_evt = st.session_state.get("config_compute_bls_evt", True)
-    return {
-        "workspace": selected_workspace,
-        "selected_method_list": selected_method_list,
-        "method_list": method_list,
-        "dataset_list": dataset_list,
-        "init_seed_list": init_seed_list,
-        "known_classes_list_str": known_classes_list_str,
-        "epochs_classifier_list": epochs_classifier_list,
-        "batchsize_list": batchsize_list,
-        "cd_lr_list": cd_lr_list,
-        "weight_decay_list": weight_decay_list,
-        "dropout_list": dropout_list,
-        "label_smoothing_list": label_smoothing_list,
-        "sampling_mode_list": sampling_mode_list,
-        "use_batchnorm_list": use_batchnorm_list,
-        "model_list": model_list,
-        "optimizer_list": optimizer_list,
-        "momentum_list": momentum_list,
-        "grid_size_list": grid_size_list,
-        "neg_integration_list": neg_integration_list,
-        "contrastive_lambda_list": contrastive_lambda_list,
-        "contrastive_margin_list": contrastive_margin_list,
-        "ssl_method": ssl_method,
-        "ssl_epochs": int(ssl_epochs),
-        "ssl_lr": float(ssl_lr),
-        "ssl_weight_decay": float(ssl_weight_decay),
-        "ssl_temperature": float(ssl_temperature),
-        "ssl_mask_ratio": float(ssl_mask_ratio),
-        "ssl_mask_block_size": int(ssl_mask_block_size),
-        "ssl_freeze_backbone": bool(ssl_freeze_backbone),
-        "compute_bls_evt": bool(compute_bls_evt),
-        "device": device,
-        "datadir": datadir,
-        "dropout_list_str": dropout_list_str,
-        "label_smoothing_list_str": label_smoothing_list_str,
-        "sampling_mode_list_str": sampling_mode_list_str,
-        "use_batchnorm_list_str": use_batchnorm_list_str,
-        "save_results": bool(config_save_results),
-        "save_classifier": bool(config_save_classifier if config_save_results else False),
-        "save_sample_images": bool(save_sample_images),
-        "result_dir": config_result_dir,
-    }
-
-
-def _build_sweep_params(inputs, sweep_mode="full", hp_sample_size=None, hp_sample_seed=0):
-    params = {
-        "workspace": inputs["workspace"],
-        "sweep_mode": sweep_mode,
-        "hp_sample_size": int(hp_sample_size) if hp_sample_size is not None else None,
-        "hp_sample_seed": int(hp_sample_seed),
-        "selected_method_list": inputs["selected_method_list"],
-        "method_list": inputs["method_list"],
-        "dataset_list": inputs["dataset_list"],
-        "known_classes_list_str": inputs["known_classes_list_str"],
-        "init_seed_list_str": " ".join(str(s) for s in inputs["init_seed_list"]),
-        "epochs_classifier_list_str": " ".join(str(e) for e in inputs["epochs_classifier_list"]),
-        "batchsize_list_str": " ".join(str(x) for x in inputs["batchsize_list"]),
-        "cd_lr_list_str": " ".join(str(x) for x in inputs["cd_lr_list"]),
-        "weight_decay_list_str": " ".join(str(x) for x in inputs["weight_decay_list"]),
-        "dropout_list_str": " ".join(str(x) for x in inputs["dropout_list"]),
-        "label_smoothing_list_str": " ".join(str(x) for x in inputs["label_smoothing_list"]),
-        "sampling_mode_list_str": " ".join(str(x) for x in inputs["sampling_mode_list"]),
-        "use_batchnorm_list_str": " ".join(str(int(x)) for x in inputs["use_batchnorm_list"]),
-        "model_list_str": " ".join(inputs["model_list"]),
-        "optimizer_list_str": " ".join(inputs["optimizer_list"]),
-        "momentum_list_str": " ".join(str(x) for x in inputs["momentum_list"]),
-        "grid_size_list_str": " ".join(str(x) for x in inputs["grid_size_list"]),
-        "neg_integration_list_str": " ".join(inputs["neg_integration_list"]),
-        "contrastive_lambda_list_str": " ".join(str(x) for x in inputs["contrastive_lambda_list"]),
-        "contrastive_margin_list_str": " ".join(str(x) for x in inputs["contrastive_margin_list"]),
-        "ssl_method": inputs["ssl_method"],
-        "ssl_epochs": inputs["ssl_epochs"],
-        "ssl_lr": inputs["ssl_lr"],
-        "ssl_weight_decay": inputs["ssl_weight_decay"],
-        "ssl_temperature": inputs["ssl_temperature"],
-        "ssl_mask_ratio": inputs["ssl_mask_ratio"],
-        "ssl_mask_block_size": inputs["ssl_mask_block_size"],
-        "ssl_freeze_backbone": inputs["ssl_freeze_backbone"],
-        "device": inputs["device"],
-        "datadir": inputs["datadir"],
-        "save_results": inputs["save_results"],
-        "save_classifier": inputs["save_classifier"],
-        "result_dir": inputs["result_dir"],
-        "save_sample_images": inputs["save_sample_images"],
-        "compute_bls_evt": inputs["compute_bls_evt"],
-    }
-    return params
-
-
-def _save_sweep_to_queue(
-    queue_id,
-    sweep_name,
-    params,
-    experiments,
-    sweep_kind="Sweep",
-    *,
-    replace_queue_sweeps=False,
-    clear_queue_results=False,
-):
-    target_queue = data.get_queue(queue_id)
-    if not target_queue:
-        return False, "Could not resolve the target queue for this sweep."
-    q_tag = _queue_slot_q_tag(target_queue)
-    n = _next_sweep_index_for_q_tag(q_tag)
-    sweep_id = f"sweep-{n}-{q_tag}"
-    name = (sweep_name or "").strip() or f"{sweep_kind} {n} - {q_tag}"
-    sweep = {"id": sweep_id, "name": name, "created_at": datetime.now().isoformat(), "params": params}
-    sweeps = data.load_sweeps()
-    sweeps.append(sweep)
-    data.save_sweeps(sweeps)
-    if replace_queue_sweeps:
-        new_sweep_ids = [sweep_id]
-    else:
-        new_sweep_ids = list(target_queue.get("sweep_ids") or []) + [sweep_id]
-    updates = {"sweep_ids": new_sweep_ids}
-    if clear_queue_results:
-        updates["completed"] = []
-        updates["failed"] = []
-    if replace_queue_sweeps:
-        updates["current_index"] = 0
-        updates["current"] = None
-        updates["runner_pid"] = None
-        updates["progress_file"] = None
-        updates["cancel_requested"] = False
-        updates["ended_at"] = None
-        updates["started_at"] = None
-    st = target_queue.get("status")
-    if new_sweep_ids and st in ("idle", "done", "cancelled"):
-        updates["status"] = "pending"
-    elif not replace_queue_sweeps and st == "idle":
-        updates["status"] = "pending"
-    data.update_queue(queue_id, **updates)
-    return True, f"**Sweep created:** {name} ({len(experiments)} experiments)."
-
-
-_RERUN_FAILED_REQUIRED_KEYS = (
-    "init_seed",
-    "dataset",
-    "known_classes",
-    "method",
-    "batch_size",
-    "cd_lr",
-    "epochs_classifier",
-    "model",
-    "optimizer",
-    "momentum",
-    "grid_size",
-    "device",
-    "datadir",
-)
-
-
-def _config_ready_for_runner(cfg):
-    if not cfg or not isinstance(cfg, dict):
-        return False
-    return all(k in cfg and cfg[k] is not None and cfg[k] != "" for k in _RERUN_FAILED_REQUIRED_KEYS)
-
-
-def collect_runnable_failed_configs(queue_id):
-    """Chronological runnable configs from failed queue_results (deep copies). Also returns count of skipped rows."""
-    timeline = data.get_queue_experiment_timeline(queue_id)
-    out = []
-    skipped = 0
-    for row in timeline:
-        if row.get("status") != "failed":
-            continue
-        cfg = row.get("config") or {}
-        if not _config_ready_for_runner(cfg):
-            skipped += 1
-            continue
-        out.append(copy.deepcopy(cfg))
-    return out, skipped
-
-
-def enqueue_rerun_failed_sweep(queue_id):
-    configs, skipped = collect_runnable_failed_configs(queue_id)
-    if not configs:
-        if skipped:
-            return (
-                False,
-                "No restorable failed configs (original sweep may have been removed or edited). "
-                "Recreate the sweep from Configuration or fix **queue_results** in the database.",
-            )
-        return False, "No failed experiments on this queue."
-    params = {"sweep_mode": "explicit", "explicit_experiments": configs}
-    sweep_name = f"Rerun failed ({len(configs)})"
-    ok, msg = _save_sweep_to_queue(
-        queue_id,
-        sweep_name,
-        params,
-        configs,
-        sweep_kind="Rerun failed",
-        replace_queue_sweeps=True,
-        clear_queue_results=True,
-    )
-    if ok:
-        msg = (
-            msg
-            + " This queue now contains **only** this retry sweep (previous sweeps were removed from the queue; they remain in the global sweep list). "
-            + "Completed/failed history for this queue was cleared so progress matches the retry."
-        )
-    if ok and skipped:
-        msg = msg + f" ({skipped} failed row(s) had incomplete config and were skipped.)"
-    return ok, msg
 
 
 try:
@@ -742,162 +487,6 @@ def _merge_known_class_rows_to_main(canonical_order, grouped_tokens_set, row_key
     st.session_state["config_known_classes_list"] = out
 
 
-def _known_class_config_path():
-    return PROJECT_ROOT / "experiments" / "known_class_config.json"
-
-
-def _load_known_class_config():
-    path = _known_class_config_path()
-    if not path.exists():
-        return {}
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (json.JSONDecodeError, OSError, TypeError):
-        return {}
-
-
-def _save_known_class_config(data):
-    path = _known_class_config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
-
-
-def _known_similarity_ranking_candidates(dataset):
-    ds = str(dataset).strip()
-    if not ds:
-        return []
-    candidates = [
-        PROJECT_ROOT / "similarity_result" / ds / "consensus" / "known_preset_rankings_consensus.json",
-        PROJECT_ROOT / "results" / "class_similarity" / ds / "consensus" / "known_preset_rankings_consensus.json",
-    ]
-    seen = set()
-    out = []
-    for p in candidates:
-        key = str(p.resolve()) if p.exists() else str(p)
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(p)
-    return out
-
-
-def _load_similarity_rankings_for_dataset(dataset, metric_preference=None):
-    """
-    Load similarity-based known preset rankings for a dataset.
-    Prefers consensus output, then falls back to per-model aggregate outputs.
-    """
-    metric_order = list(metric_preference or ["combined", "penultimate", "logit"])
-    for path in _known_similarity_ranking_candidates(dataset):
-        if not path.exists():
-            continue
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                payload = json.load(f)
-        except (json.JSONDecodeError, OSError, TypeError):
-            continue
-        if not isinstance(payload, dict):
-            continue
-        for metric_name in metric_order:
-            metric_block = payload.get(metric_name)
-            if isinstance(metric_block, dict) and isinstance(metric_block.get("by_k"), dict):
-                return metric_name, metric_block, path
-
-    # Fallback: first aggregate ranking found for this dataset.
-    pattern = f"**/{str(dataset).strip()}/*/aggregate/known_preset_rankings.json"
-    for path in PROJECT_ROOT.glob(pattern):
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                payload = json.load(f)
-        except (json.JSONDecodeError, OSError, TypeError):
-            continue
-        if not isinstance(payload, dict):
-            continue
-        for metric_name in metric_order:
-            metric_block = payload.get(metric_name)
-            if isinstance(metric_block, dict) and isinstance(metric_block.get("by_k"), dict):
-                return metric_name, metric_block, path
-    return None, None, None
-
-
-def _preset_mapping_from_similarity_rankings(metric_block):
-    """
-    Convert a metric ranking block into preset mapping:
-      { "<N>_known": { "variant1": [...], "variant2": [...] } }
-    """
-    out = {}
-    by_k = metric_block.get("by_k", {}) if isinstance(metric_block, dict) else {}
-    if not isinstance(by_k, dict):
-        return out
-    for count_folder, entry in by_k.items():
-        if not isinstance(entry, dict):
-            continue
-        easy = entry.get("variant1_easy", {}) if isinstance(entry.get("variant1_easy"), dict) else {}
-        hard = entry.get("variant2_hard", {}) if isinstance(entry.get("variant2_hard"), dict) else {}
-        easy_known = easy.get("known_classes")
-        hard_known = hard.get("known_classes")
-        if isinstance(easy_known, list):
-            out.setdefault(count_folder, {})["variant1"] = sorted(int(x) for x in easy_known)
-        if isinstance(hard_known, list):
-            out.setdefault(count_folder, {})["variant2"] = sorted(int(x) for x in hard_known)
-    return out
-
-
-def _neg_preview_config_path():
-    return DASHBOARD_DIR / "neg_preview_config.json"
-
-
-def _load_neg_preview_config():
-    path = _neg_preview_config_path()
-    if not path.exists():
-        return {}
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (json.JSONDecodeError, OSError, TypeError):
-        return {}
-
-
-def _save_neg_preview_config(data):
-    path = _neg_preview_config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
-
-
-def _refresh_grouped_known_layouts_runtime():
-    """Reload known layouts after config save so new presets appear immediately."""
-    global describe_grouped_known_token, grouped_known_tokens_for_dataset, resolve_grouped_known_token, DATASET_CLASS_NAMES
-    try:
-        kl = importlib.import_module("study.known_layouts")
-        kl = importlib.reload(kl)
-        if hasattr(kl, "_load_grouped_known_layouts"):
-            kl.GROUPED_KNOWN_LAYOUTS = kl._load_grouped_known_layouts()
-        describe_grouped_known_token = getattr(kl, "describe_grouped_known_token", describe_grouped_known_token)
-        grouped_known_tokens_for_dataset = getattr(kl, "grouped_known_tokens_for_dataset", grouped_known_tokens_for_dataset)
-        resolve_grouped_known_token = getattr(kl, "resolve_grouped_known_token", resolve_grouped_known_token)
-        DATASET_CLASS_NAMES = getattr(kl, "DATASET_CLASS_NAMES", DATASET_CLASS_NAMES)
-    except Exception:
-        pass
-
-
-def _num_classes_for_dataset(ds_name):
-    if ds_name in ("mnist", "mnist-emnist", "fashion-mnist", "cifar10", "cifar10-100", "svhn"):
-        return 10
-    if ds_name == "emnist":
-        return 26
-    if ds_name == "cifar100":
-        return 100
-    if ds_name == "tiny-imagenet":
-        return 200
-    return 10
-
-
 def _html_esc(s):
     """Escape for use inside HTML text content."""
     if s is None:
@@ -1201,7 +790,7 @@ def _queue_uses_pool_terms(c):
     if not c or not isinstance(c, dict):
         return False
     ds = str(c.get("dataset", "")).strip().lower()
-    if ds in {"cifar10-100", "mnist-emnist", "cifar10+cifar100", "tiny-imagenet"}:
+    if ds in {"cifar10-100", "mnist-emnist", "cifar10+cifar100", "tiny-imagenet", "imagenet"}:
         return True
     return any(
         (
@@ -1231,6 +820,8 @@ def _queue_pool_variant_sidebar_label(c):
     if not c or not isinstance(c, dict):
         return "?"
     version = str(c.get("pool_version") or "").strip()
+    if version.lower() in {"v1000", "v500"}:
+        return version
     max_per_class = int(_safe_int(c.get("max_train_samples_per_known_class")) or 0)
     if version == "2" or max_per_class > 0:
         return "Low sample"

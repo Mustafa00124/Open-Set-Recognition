@@ -1,3 +1,5 @@
+"""Custom image transformations and adversarial attacks for OSR negatives."""
+
 import random
 import math
 import itertools
@@ -13,6 +15,7 @@ NEG_BANK_ROOT = PROJECT_ROOT / "data" / "openmix_neg_banks"
 
 
 def _resolve_permutation_file(path):
+    """Find a permutation bank locally or in the standard negative-bank directory."""
     p = Path(path)
     candidates = [p]
     if not p.is_absolute():
@@ -79,6 +82,7 @@ def paint(x):
     return x_gen
 
 def project(x, original_x, epsilon, _type='linf'):
+    """Project perturbed images back into the requested epsilon ball."""
 
     if _type == 'linf':
         max_x = original_x + epsilon
@@ -110,6 +114,7 @@ def project(x, original_x, epsilon, _type='linf'):
 
 class FastGradientSignUntargeted():
     def __init__(self, model, epsilon, alpha, min_val, max_val, max_iters, device='cpu', _type='linf'):
+        """Configure an untargeted FGSM attack against a classifier."""
         self.model = model
         self.epsilon = epsilon
         self.alpha = alpha
@@ -120,6 +125,7 @@ class FastGradientSignUntargeted():
         self.device = device
         
     def perturb(self, original_images, labels, reduction4loss='mean', random_start=False):
+        """Iteratively increase classification loss within the perturbation budget."""
         x = original_images.to(self.device)
         x.requires_grad = True 
         with torch.enable_grad():
@@ -137,6 +143,7 @@ class FastGradientSignUntargeted():
 
 class FastGradientSignTargeted():
     def __init__(self, model, epsilon, alpha, min_val, max_val, max_iters, device='cpu', _type='linf'):
+        """Configure a targeted FGSM attack against a classifier."""
         self.model = model
         self.epsilon = epsilon
         self.alpha = alpha
@@ -147,6 +154,7 @@ class FastGradientSignTargeted():
         self.device = device
 
     def perturb(self, original_images, target_labels, reduction4loss='mean', random_start=False):
+        """Move images toward their target labels within the perturbation budget."""
         x = original_images.to(self.device)
         x.requires_grad = True 
 
@@ -175,6 +183,7 @@ class FGSMUntilPositive():
     "unknown" despite looking like the known class.
     """
     def __init__(self, model, epsilon, alpha, min_val=0.0, max_val=1.0, max_iters=100, device='cpu', _type='linf'):
+        """Configure adaptive FGSM that stops once source classes are predicted."""
         self.model = model
         self.epsilon = epsilon
         self.alpha = alpha
@@ -224,6 +233,7 @@ class FGSMUntilPositive():
 
 
 def generate_permutations(grid_size, num_permutations=1000, save_path=str(NEG_BANK_ROOT / 'permutations.pt')):
+    """Generate and save non-identity permutations for image-grid shuffling."""
     num_patches = grid_size * grid_size
     print(f"Number of patches {num_patches}")
     max_permutations = math.factorial(num_patches)
@@ -247,6 +257,7 @@ def generate_permutations(grid_size, num_permutations=1000, save_path=str(NEG_BA
 
 
 def generate_shuffled_tensors(tensor, grid_size=2, path=str(NEG_BANK_ROOT / 'permutations.pt')):
+    """Shuffle each image's grid patches using a random saved permutation."""
     path = _resolve_permutation_file(path)
     predefined_permutations = torch.load(path, map_location=tensor.device)
     batch_size, channels, height, width = tensor.shape
@@ -267,6 +278,7 @@ def generate_shuffled_tensors(tensor, grid_size=2, path=str(NEG_BANK_ROOT / 'per
 
 
 def smooth_patch_edges(images, grid_size=2, blur_kernel_size=5):
+    """Blur grid boundaries to soften seams in shuffled image batches."""
     batch_size, channels, height, width = images.shape
     patch_h, patch_w = height // grid_size, width // grid_size
     smoothed_images = images.clone()

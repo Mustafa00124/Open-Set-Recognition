@@ -1,0 +1,2 @@
+[build] imagenet -> imagenet_fulltrain_gc32_nv5_a6.pt
+Done. Built 1 bank(s), skipped 0 existing.

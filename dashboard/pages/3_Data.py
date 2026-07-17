@@ -29,7 +29,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 try:
-    from geometric.metrics.diversity import (
+    from geometric.data_metrics import (
         class_similarity_cache_path,
         compute_inter_class_image_diversity,
         compute_semantic_inter_class_diversity,
@@ -38,6 +38,7 @@ try:
         compute_within_class_image_diversity,
         discover_custom_model_runs,
         get_diversity_class_options,
+        get_imagenet_compare_options,
         get_mnist_compare_options,
         get_compare_options_compare_mode,
         load_class_similarity_cache,
@@ -65,10 +66,11 @@ try:
         grouped_known_tokens_for_dataset,
         resolve_grouped_known_token,
         describe_grouped_known_token,
+        describe_class_name,
     )
     from dashboard.services.results.loading import load_all_results
 except ImportError:
-    from geometric.metrics.diversity import (
+    from geometric.data_metrics import (
         class_similarity_cache_path,
         compute_inter_class_image_diversity,
         compute_semantic_inter_class_diversity,
@@ -77,6 +79,7 @@ except ImportError:
         compute_within_class_image_diversity,
         discover_custom_model_runs,
         get_diversity_class_options,
+        get_imagenet_compare_options,
         get_mnist_compare_options,
         get_compare_options_compare_mode,
         load_class_similarity_cache,
@@ -104,6 +107,7 @@ except ImportError:
         grouped_known_tokens_for_dataset,
         resolve_grouped_known_token,
         describe_grouped_known_token,
+        describe_class_name,
     )
     from dashboard.services.results.loading import load_all_results
 
@@ -119,12 +123,79 @@ st.caption(
     "Inspect datasets, compare class samples, queue geometry jobs, and analyze data-geometry metrics."
 )
 
+
+def _imagenet_subset_counts(root: Path, pool: str) -> dict:
+    out = {"train": 0, "test": 0, "train_classes": 0, "test_classes": 0}
+    pool_root = root / pool
+    for split in ("train", "test"):
+        split_dir = pool_root / split
+        if not split_dir.is_dir():
+            continue
+        class_dirs = [p for p in split_dir.iterdir() if p.is_dir()]
+        out[f"{split}_classes"] = len(class_dirs)
+        out[split] = sum(
+            1
+            for class_dir in class_dirs
+            for img in class_dir.iterdir()
+            if img.is_file() and img.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
+        )
+    return out
+
+
+def _render_imagenet_subset_panel():
+    with st.expander("ImageNet-64 subset", expanded=False):
+        imagenet_root = PROJECT_ROOT / "data" / "imagenet"
+        expected = {
+            "v1000": {"train": 10000, "test": 33000, "train_classes": 10, "test_classes": 110},
+            "v500": {"train": 55000, "test": 33000, "train_classes": 110, "test_classes": 110},
+        }
+        rows = []
+        for pool in ("v1000", "v500"):
+            counts = _imagenet_subset_counts(imagenet_root, pool)
+            exp = expected[pool]
+            complete = all(counts[k] == exp[k] for k in exp)
+            rows.append({
+                "Pool": pool,
+                "Train images": counts["train"],
+                "Expected train": exp["train"],
+                "Test images": counts["test"],
+                "Expected test": exp["test"],
+                "Train classes": counts["train_classes"],
+                "Test classes": counts["test_classes"],
+                "Complete": complete,
+            })
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        script_path = PROJECT_ROOT / "scripts" / "prepare_imagenet_subset.py"
+        zip_path = Path(r"F:\imagenet-object-localization-challenge.zip")
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            if st.button("Verify source ZIP", key="imagenet_verify_zip"):
+                cmd = [sys.executable, str(script_path), "--zip", str(zip_path), "--output", str(imagenet_root), "--verify-only"]
+                proc = subprocess.run(cmd, cwd=str(PROJECT_ROOT), text=True, capture_output=True)
+                if proc.returncode == 0:
+                    st.code(proc.stdout[-4000:] or "Verification passed.")
+                else:
+                    st.error(proc.stderr[-4000:] or proc.stdout[-4000:] or f"Exit code {proc.returncode}")
+        with col2:
+            if st.button("Build v500", key="imagenet_build_v500"):
+                cmd = [sys.executable, str(script_path), "--zip", str(zip_path), "--output", str(imagenet_root), "--pool", "v500", "--include-unknown-train"]
+                subprocess.Popen(cmd, cwd=str(PROJECT_ROOT))
+                st.info("Started ImageNet v500 subset build in the background.")
+        with col3:
+            if st.button("Build v1000", key="imagenet_build_v1000"):
+                cmd = [sys.executable, str(script_path), "--zip", str(zip_path), "--output", str(imagenet_root), "--pool", "v1000"]
+                subprocess.Popen(cmd, cwd=str(PROJECT_ROOT))
+                st.info("Started ImageNet v1000 subset build in the background.")
+
+
+_render_imagenet_subset_panel()
+
 _DIVERSITY_TABLE_DIMS = [
     ("dataset_label", "Dataset"),
     ("split_label", "Split"),
     ("class_label", "Class"),
 ]
-_DIVERSITY_DATASET_OPTIONS = [("cifar10-100", "CIFAR"), ("mnist-emnist", "MNIST")]
+_DIVERSITY_DATASET_OPTIONS = [("cifar10-100", "CIFAR"), ("mnist-emnist", "MNIST"), ("imagenet", "ImageNet-64")]
 _INTER_DATASET_TO_COMPUTE_KEY = {
     "cifar10": "cifar10",
     "cifar10-100": "cifar10-to-cifar100",
@@ -132,32 +203,36 @@ _INTER_DATASET_TO_COMPUTE_KEY = {
     "mnist": "mnist",
     "mnist-emnist": "mnist-to-emnist",
     "mnist+emnist": "mnist-to-emnist",
+    "imagenet": "imagenet",
 }
 _INTER_ANCHOR_IDS = {
     "cifar10-to-cifar100": list(range(10)),
     "mnist-to-emnist": list(range(10)),
+    "imagenet": list(range(10)),
 }
 _INTER_CANDIDATE_IDS = {
     "cifar10-to-cifar100": list(range(10, 110)),
     "mnist-to-emnist": list(range(10, 36)),
+    "imagenet": list(range(10, 110)),
 }
 SEMANTIC_PAIRWISE_TARGET_SAMPLES = 250
 SEMANTIC_WITHIN_PAIRWISE_TARGET_SAMPLES = 500
 SEMANTIC_PAIRWISE_RNG_SEED = 0
 SEMANTIC_INTER_CACHE_VERSION = "classifier_weight_projection_v3"
-SEMANTIC_WITHIN_CACHE_VERSION = "within_pairwise_v1"
-SEMANTIC_GEOMETRY_CACHE_VERSION = "twonn_density_purity_margin_pairshare_v2"
+SEMANTIC_WITHIN_CACHE_VERSION = "within_pairwise_local_v2"
+SEMANTIC_GEOMETRY_CACHE_VERSION = "twonn_density_purity_margin_positive_v3"
 SEMANTIC_GEOMETRY_DENSITY_K = 10
 SEMANTIC_GEOMETRY_PURITY_KS = (5, 10, 20)
 SEMANTIC_GEOMETRY_MARGIN_K = 10
 SEMANTIC_GEOMETRY_MARGIN_ANCHOR_SAMPLES_PER_CLASS = 128
 SMALL_KNOWN_DATASETS = ["mnist", "fashion-mnist", "svhn", "cifar10"]
 SIDEBAR_VIEW_OPTIONS = ("Task launcher", "Filter")
-TASK_KIND_OPTIONS = ("pretrained", "image", "custom")
+TASK_KIND_OPTIONS = ("custom_discriminative", "custom_ssl", "pretrained", "image")
 TASK_KIND_LABELS = {
+    "custom_discriminative": "Custom discriminative",
+    "custom_ssl": "Custom SSL",
     "pretrained": "Pretrained emb",
     "image": "Image space",
-    "custom": "Custom emb",
 }
 CIFAR10_POOL_CLASSES = {
     "A": list(range(10)),
@@ -173,8 +248,29 @@ CIFAR10_POOL_CLASSES = {
     "K": [6, 8],
     "L": [1, 9],
     "M": [0, 1],
+    "N": [1, 4],
+    "O": [2, 3, 5],
+    "P": [2, 4, 7],
+    "Q": [0, 2, 5],
+    "R": [2, 6, 8],
+    "S": [1, 3, 5],
+    "T": [1, 4, 7],
+    "U": [1, 6, 8],
 }
 _CIFAR10_POOL_ORDER = {name: idx for idx, name in enumerate(CIFAR10_POOL_CLASSES.keys())}
+IMAGENET_DUMMY_POOL_CLASSES = {
+    "A": list(range(10)),
+    "B": [4, 5],
+    "C": [0, 9],
+    "D": [1, 2],
+    "E": [4, 5, 7],
+    "F": [0, 9, 7],
+    "G": [1, 2, 7],
+    "H": [4, 5, 3],
+    "I": [0, 9, 3],
+    "J": [1, 2, 3],
+}
+_IMAGENET_POOL_ORDER = {name: idx for idx, name in enumerate(IMAGENET_DUMMY_POOL_CLASSES.keys())}
 CIFAR10_CLASS_NAMES = {
     0: "airplane",
     1: "automobile",
@@ -191,6 +287,39 @@ POSTHOC_SCORE_NAMES = ("mls", "msp", "energy", "mds")
 POSTHOC_SCORE_LABELS = {"mls": "MLS", "msp": "MSP", "energy": "Energy", "mds": "MDS"}
 POSTHOC_SCORE_DEFAULTS = {"mls": True, "msp": True, "energy": True, "mds": False}
 LARGE_VARIANT_MAX_PER_CLASS = {"1": 4800, "2": 2000, "3": 800, "4": 100}
+IMAGE_TASK_METRIC_OPTIONS = [
+    ("pixel_l1_to_mean", "Pixel L1 to class mean", "within"),
+    ("fourier_lowfreq_l1", "Fourier low-freq L1", "within"),
+    ("ssim_to_mean_diff", "SSIM difference to class mean", "within"),
+    ("lab_hist_pair_distance", "LAB histogram pair distance", "within"),
+    ("pixel_inter_l1", "Inter-class pixel L1", "inter"),
+    ("fourier_inter_l1", "Inter-class Fourier L1", "inter"),
+    ("ssim_inter_diff", "Inter-class SSIM difference", "inter"),
+    ("lab_hist_inter_distance", "Inter-class LAB histogram", "inter"),
+    ("neighborhood_density", "Neighborhood density", "geometry"),
+    ("intrinsic_dimension_twonn", "Intrinsic dimension (TwoNN)", "geometry"),
+    ("neighborhood_purity", "Neighborhood purity", "geometry"),
+    ("class_margin", "Mean class margin", "geometry"),
+]
+SEMANTIC_TASK_METRIC_OPTIONS = [
+    ("semantic_euclidean_to_centroid", "Semantic Euclidean to centroid", "within"),
+    ("semantic_angular_to_centroid", "Semantic angular to centroid", "within"),
+    ("semantic_pairwise_euclidean", "Global intra-class spread", "within"),
+    ("semantic_local_nn_euclidean", "Local intra-class spread", "within"),
+    ("semantic_pairwise_angular", "Semantic sampled pairwise angular", "within"),
+    ("semantic_pairwise_projection", "Semantic sampled pairwise projection score", "within"),
+    ("semantic_inter_euclidean", "Inter-class centroid Euclidean", "inter"),
+    ("semantic_inter_angular", "Inter-class centroid angular", "inter"),
+    ("semantic_inter_centroid_projection", "Inter-class centroid projection score", "inter"),
+    ("semantic_inter_classifier_weight_projection", "Inter-class classifier weight projection score", "inter"),
+    ("semantic_inter_pairwise_euclidean", "Inter-class sampled pairwise Euclidean", "inter"),
+    ("semantic_inter_pairwise_angular", "Inter-class sampled pairwise angular", "inter"),
+    ("semantic_inter_pairwise_projection", "Inter-class sampled pairwise projection score", "inter"),
+    ("neighborhood_density", "Neighborhood density", "geometry"),
+    ("intrinsic_dimension_twonn", "Intrinsic dimension (TwoNN)", "geometry"),
+    ("neighborhood_purity", "Neighborhood purity", "geometry"),
+    ("class_margin", "Mean class margin", "geometry"),
+]
 
 
 @st.cache_data(show_spinner=False)
@@ -278,8 +407,14 @@ def _cached_custom_backend(run_dir_text: str, seed: int):
     return load_custom_model_embedding_backend(Path(run_dir_text), int(seed))
 
 
+def _custom_run_may_have_unknown_head(run_dir_text: str) -> bool:
+    parts = {p.lower() for p in Path(str(run_dir_text)).parts}
+    text = str(run_dir_text).lower()
+    return bool({"negative", "combined"} & parts) or "kplus1" in text
+
+
 def _compute_semantic_geometric_metrics(*args, **kwargs):
-    from geometric.metrics import diversity as diversity_metrics
+    from geometric import data_metrics as diversity_metrics
 
     if not hasattr(diversity_metrics, "compute_semantic_geometric_metrics"):
         diversity_metrics = importlib.reload(diversity_metrics)
@@ -287,7 +422,7 @@ def _compute_semantic_geometric_metrics(*args, **kwargs):
 
 
 def _compute_image_geometric_metrics(*args, **kwargs):
-    from geometric.metrics import diversity as diversity_metrics
+    from geometric import data_metrics as diversity_metrics
 
     if not hasattr(diversity_metrics, "compute_image_geometric_metrics"):
         diversity_metrics = importlib.reload(diversity_metrics)
@@ -514,17 +649,18 @@ def _cached_semantic_within_class(
     seed: int,
 ):
     backend = _cached_dino_backend() if source_kind == "dino" else _cached_custom_backend(run_dir_text, seed)
+    backend_kind = str(backend.get("kind") or source_kind)
     cache_key = {
         "dataset_key": str(dataset_key),
         "use_train": bool(use_train),
         "max_images_per_class": int(max_images_per_class),
         "batch_size": int(batch_size),
-        "source_kind": str(source_kind),
+        "source_kind": backend_kind,
         "pairwise_target_samples": int(SEMANTIC_WITHIN_PAIRWISE_TARGET_SAMPLES),
         "pairwise_rng_seed": int(SEMANTIC_PAIRWISE_RNG_SEED),
         "metrics_version": SEMANTIC_WITHIN_CACHE_VERSION,
     }
-    if source_kind != "dino":
+    if backend_kind != "dino":
         cache_key["run_dir"] = str(run_dir_text)
         cache_key["seed"] = int(seed)
     cached = load_class_similarity_cache("semantic_within", cache_key)
@@ -555,23 +691,31 @@ def _cached_semantic_inter_class(
     run_dir_text: str,
     seed: int,
 ):
-    backend = _cached_dino_backend() if source_kind == "dino" else _cached_custom_backend(run_dir_text, seed)
     compute_dataset_key = _INTER_DATASET_TO_COMPUTE_KEY.get(str(dataset_key), str(dataset_key))
-    include_unknown_head = bool(source_kind != "dino" and backend.get("has_unknown_head") and compute_dataset_key == "cifar10-to-cifar100")
+    backend = _cached_dino_backend() if source_kind == "dino" else _cached_custom_backend(run_dir_text, seed)
+    backend_kind = str(backend.get("kind") or source_kind)
     cache_key = {
         "dataset_key": str(compute_dataset_key),
         "use_train": bool(use_train),
         "max_images_per_class": int(max_images_per_class),
         "batch_size": int(batch_size),
-        "source_kind": str(source_kind),
+        "source_kind": backend_kind,
         "pairwise_target_samples": int(SEMANTIC_PAIRWISE_TARGET_SAMPLES),
         "pairwise_rng_seed": int(SEMANTIC_PAIRWISE_RNG_SEED),
         "metrics_version": SEMANTIC_INTER_CACHE_VERSION,
-        "include_unknown_head": bool(include_unknown_head),
+        "include_unknown_head": False,
     }
-    if source_kind != "dino":
+    if backend_kind != "dino":
         cache_key["run_dir"] = str(run_dir_text)
         cache_key["seed"] = int(seed)
+    cache_key["include_unknown_head"] = False
+    if source_kind == "dino":
+        cached = load_class_similarity_cache("semantic_inter", cache_key)
+        if cached is not None:
+            return cached
+
+    include_unknown_head = bool(source_kind != "dino" and backend.get("has_unknown_head") and compute_dataset_key == "cifar10-to-cifar100")
+    cache_key["include_unknown_head"] = bool(include_unknown_head)
     cached = load_class_similarity_cache("semantic_inter", cache_key)
     if cached is not None:
         return cached
@@ -653,12 +797,13 @@ def _cached_custom_semantic_geometry(
     seed: int,
 ):
     backend = _cached_custom_backend(run_dir_text, seed)
+    backend_kind = str(backend.get("kind") or "custom")
     cache_key = {
         "dataset_key": str(dataset_key),
         "use_train": bool(use_train),
         "max_images_per_class": int(max_images_per_class),
         "batch_size": int(batch_size),
-        "source_kind": "custom",
+        "source_kind": backend_kind,
         "run_dir": str(run_dir_text),
         "seed": int(seed),
         "density_k": int(SEMANTIC_GEOMETRY_DENSITY_K),
@@ -683,7 +828,7 @@ def _cached_custom_semantic_geometry(
         margin_k=int(SEMANTIC_GEOMETRY_MARGIN_K),
         margin_anchor_samples_per_class=int(SEMANTIC_GEOMETRY_MARGIN_ANCHOR_SAMPLES_PER_CLASS),
         margin_rng_seed=int(SEMANTIC_PAIRWISE_RNG_SEED),
-        include_intrinsic_dimension=False,
+        include_intrinsic_dimension=True,
     )
     save_class_similarity_cache("semantic_geometry", cache_key, rows)
     return rows
@@ -872,7 +1017,7 @@ def _filter_geometry_payload(payload: dict, metric_prefixes: tuple[str, ...]) ->
     }
 
 
-def _render_semantic_geometry_tables(payload: dict, *, key_prefix: str, title: str = "Embedding Geometry"):
+def _render_semantic_geometry_tables(payload: dict, *, key_prefix: str, title: str = "Embedding Geometry", dataset_key: str = "cifar10-100"):
     summary_df = pd.DataFrame((payload or {}).get("summary_rows") or [])
     class_df = pd.DataFrame((payload or {}).get("class_rows") or [])
     pair_df = pd.DataFrame((payload or {}).get("pair_rows") or [])
@@ -936,8 +1081,8 @@ def _render_semantic_geometry_tables(payload: dict, *, key_prefix: str, title: s
         pool_rows = []
         work_pool = work.copy()
         work_pool["class_index_int"] = pd.to_numeric(work_pool["class_index"], errors="coerce")
-        for pool_name in _selected_pools():
-            pool_classes = CIFAR10_POOL_CLASSES.get(pool_name, [])
+        for pool_name in _selected_pools(dataset_key):
+            pool_classes = _pool_classes_for_dataset(pool_name, dataset_key)
             pool_df = work_pool[work_pool["class_index_int"].isin(pool_classes)].copy()
             if pool_df.empty:
                 continue
@@ -948,7 +1093,7 @@ def _render_semantic_geometry_tables(payload: dict, *, key_prefix: str, title: s
                 pool_rows.append(
                     {
                         "Pool": pool_name,
-                        "Classes": _pool_members_label(pool_classes),
+                        "Classes": _pool_members_label(pool_classes, dataset_key=dataset_key),
                         "Metric": str(metric_label),
                         "Pool average": float(vals.mean()),
                         "Class count": int(metric_df["class_index_int"].nunique()),
@@ -961,7 +1106,8 @@ def _render_semantic_geometry_tables(payload: dict, *, key_prefix: str, title: s
 
     if pair_df.empty:
         return
-    margin_rows = pair_df[pair_df.get("metric_key", pd.Series(dtype=object)).astype(str).str.startswith("class_margin_same_minus_other")].copy()
+    margin_metric_keys = pair_df.get("metric_key", pd.Series(dtype=object)).astype(str)
+    margin_rows = pair_df[margin_metric_keys.str.startswith(("class_margin_other_minus_same", "class_margin_same_minus_other"))].copy()
     if margin_rows.empty:
         return
     margin_rows["value_mean"] = pd.to_numeric(margin_rows["value_mean"], errors="coerce")
@@ -1150,18 +1296,26 @@ def _render_geometry_metric_scope_tables(
         )
         ranking_title = "Neighbor-Share Pair Rankings"
     else:
-        class_prefix = pair_prefix = "class_margin_same_minus_other"
-        lower_is_better = True
+        class_prefix = pair_prefix = ("class_margin_other_minus_same", "class_margin_same_minus_other")
+        lower_is_better = False
         pair_title = "Class-Margin Pair Matrix"
         pair_caption = (
             "Rows are anchor classes and columns are comparison classes. "
-            "Each cell is same-class k-neighbor distance minus sampled other-class distance; more negative is cleaner separation."
+            "Each cell is sampled other-class distance minus same-class k-neighbor distance; larger is cleaner separation."
         )
         ranking_title = "Class-Margin Pair Rankings"
     if not class_df.empty and "metric_key" in class_df.columns:
         class_df = class_df[class_df["metric_key"].astype(str).str.startswith(class_prefix)].copy()
     if not pair_df.empty and "metric_key" in pair_df.columns:
         pair_df = pair_df[pair_df["metric_key"].astype(str).str.startswith(pair_prefix)].copy()
+    if metric_kind != "purity" and not pair_df.empty and "metric_key" in pair_df.columns:
+        has_new_margin = pair_df["metric_key"].astype(str).str.startswith("class_margin_other_minus_same").any()
+        lower_is_better = not bool(has_new_margin)
+        if not has_new_margin:
+            pair_caption = (
+                "Rows are anchor classes and columns are comparison classes. "
+                "Each cell is same-class k-neighbor distance minus sampled other-class distance; more negative is cleaner separation."
+            )
     pair_df = _geometry_pair_scope(pair_df, dataset_key, relation)
     k_values = sorted(
         {
@@ -1671,6 +1825,8 @@ def _pool_variant_label(variant: str) -> str:
         "2": "Variant 2 (2000/class)",
         "3": "Variant 3 (800/class)",
         "4": "Variant 4 (100/class)",
+        "v1000": "v1000 (1000/class)",
+        "v500": "v500 (500/class)",
     }
     return labels.get(str(variant), f"Variant {variant}")
 
@@ -1678,17 +1834,25 @@ def _pool_variant_label(variant: str) -> str:
 def _selected_pool_variants() -> list[str]:
     selected = [str(v) for v in st.session_state.get("sim_filter_pool_variants", []) if str(v)]
     if not selected:
-        selected = ["1", "2", "3", "4"]
-    return sorted(set(selected), key=lambda v: int(v) if str(v).isdigit() else 999)
+        selected = ["1", "2", "3", "4", "v1000", "v500"]
+    return sorted(set(selected), key=lambda v: int(v) if str(v).isdigit() else (5 if str(v) == "v1000" else 6 if str(v) == "v500" else 999))
 
 
-def _selected_pools() -> list[str]:
+def _selected_pools(dataset_key: str = "cifar10-100") -> list[str]:
+    is_imagenet = str(dataset_key).strip().lower() == "imagenet"
+    pool_map = IMAGENET_DUMMY_POOL_CLASSES if is_imagenet else CIFAR10_POOL_CLASSES
     selected = [str(v).upper() for v in st.session_state.get("sim_filter_pools", []) if str(v)]
-    valid = set(CIFAR10_POOL_CLASSES)
+    valid = set(pool_map)
     selected = [v for v in selected if v in valid]
     if not selected:
-        selected = list(CIFAR10_POOL_CLASSES.keys())
+        selected = list(pool_map.keys())
     return sorted(set(selected), key=lambda v: _pool_sort_key(v))
+
+
+def _pool_classes_for_dataset(pool_name: str, dataset_key: str) -> list[int]:
+    if str(dataset_key).strip().lower() == "imagenet":
+        return list(IMAGENET_DUMMY_POOL_CLASSES.get(str(pool_name).upper(), []))
+    return list(CIFAR10_POOL_CLASSES.get(str(pool_name).upper(), []))
 
 
 def _selected_knownness_scores() -> list[str]:
@@ -1734,6 +1898,7 @@ def _pool_distance_rows_for_metric(
     *,
     metric_spec: dict[str, object],
     allow_unknown_head: bool = False,
+    dataset_key: str = "cifar10-100",
 ) -> pd.DataFrame:
     score_col = str(metric_spec["score_col"])
     lower_is_closer = bool(metric_spec.get("lower_is_closer", True))
@@ -1749,8 +1914,8 @@ def _pool_distance_rows_for_metric(
         return pd.DataFrame()
 
     rows = []
-    for pool_name in _selected_pools():
-        classes = CIFAR10_POOL_CLASSES.get(pool_name, [])
+    for pool_name in _selected_pools(dataset_key):
+        classes = _pool_classes_for_dataset(pool_name, dataset_key)
         pool_df = work[work["class_index_int"].isin(classes)].copy()
         if pool_df.empty:
             continue
@@ -1764,8 +1929,8 @@ def _pool_distance_rows_for_metric(
             rows.append(
                 {
                     "Pool": pool_name,
-                    "Classes": _pool_members_label(classes),
-                    "CIFAR-10 classes": int(pool_df["class_index_int"].nunique()),
+                    "Classes": _pool_members_label(classes, dataset_key=dataset_key),
+                    "Known classes": int(pool_df["class_index_int"].nunique()),
                     "Matched class": _compact_class_name(selected, prefix="other_"),
                     "Matched class index": int(other_idx),
                     "Pool class used": _compact_class_name(selected),
@@ -1789,14 +1954,16 @@ def _render_pool_metric_table(
     n_global_middle: int = 5,
     sort_mode: str,
     allow_unknown_head: bool = False,
+    dataset_key: str = "cifar10-100",
 ):
     pooled = _pool_distance_rows_for_metric(
         pair_df,
         metric_spec=metric_spec,
         allow_unknown_head=allow_unknown_head,
+        dataset_key=dataset_key,
     )
     if pooled.empty:
-        st.info("No pool-to-CIFAR-100 rows matched this metric.")
+        st.info("No pool-to-unknown rows matched this metric.")
         return
 
     selected_scores = tuple(_selected_knownness_scores())
@@ -1881,7 +2048,7 @@ def _render_pool_metric_table(
             "Rank": list(range(1, len(pairs) + 1)),
             "Pool": pairs["Pool"].tolist(),
             "Classes": pairs["Classes"].tolist(),
-            "Matched CIFAR-100 class": pairs["Matched class"].tolist(),
+            "Matched unknown class": pairs["Matched class"].tolist(),
             "Score": [float(v) for v in pairs["Score"].tolist()],
         }
         if "Pool class used" in pairs.columns:
@@ -1898,7 +2065,7 @@ def _render_pool_metric_table(
             "Rank": list(range(1, len(middle_pairs) + 1)),
             "Pool": middle_pairs["Pool"].tolist(),
             "Classes": middle_pairs["Classes"].tolist(),
-            "Matched CIFAR-100 class": middle_pairs["Matched class"].tolist(),
+            "Matched unknown class": middle_pairs["Matched class"].tolist(),
             "Score": [float(v) for v in middle_pairs["Score"].tolist()],
         }
         if "Pool class used" in middle_pairs.columns:
@@ -1920,9 +2087,10 @@ def _render_pool_distance_rankings(
     n_global_closest: int | None = None,
     n_global_furthest: int | None = None,
     sort_mode: str | None = None,
+    dataset_key: str = "cifar10-100",
 ):
     if pair_df.empty:
-        st.info("No pool-to-CIFAR-100 pair rows available.")
+        st.info("No pool-to-unknown pair rows available.")
         return
     if not variant_specific:
         st.caption(
@@ -1948,7 +2116,7 @@ def _render_pool_distance_rankings(
     for spec, tab in zip(metric_specs, metric_tabs):
         with tab:
             closeness_rule = "lower score means closer" if bool(spec.get("lower_is_closer", True)) else "higher score means closer"
-            st.caption(f"Each row anchors one CIFAR-10 known pool and ranks CIFAR-100 unknown classes; {closeness_rule}.")
+            st.caption(f"Each row anchors one known pool and ranks unknown classes; {closeness_rule}.")
             _render_pool_metric_table(
                 pair_df,
                 metric_spec=spec,
@@ -1958,6 +2126,7 @@ def _render_pool_distance_rankings(
                 n_global_furthest=int(n_global_furthest),
                 sort_mode=str(sort_mode),
                 allow_unknown_head=allow_unknown_head,
+                dataset_key=dataset_key,
             )
 
 
@@ -1978,33 +2147,51 @@ def _with_class_index(df: pd.DataFrame, label_col: str = "class_label") -> pd.Da
     return out
 
 
-def _pool_members_label(classes: list[int]) -> str:
-    return ", ".join(f"{i}: {CIFAR10_CLASS_NAMES.get(i, str(i))}" for i in classes)
+def _class_display_name_for_dataset(dataset_key: str, class_idx: int) -> str:
+    ds = str(dataset_key or "").strip().lower()
+    if ds == "imagenet":
+        return describe_class_name("imagenet", int(class_idx))
+    return CIFAR10_CLASS_NAMES.get(int(class_idx), str(int(class_idx)))
+
+
+def _pool_members_label(classes: list[int], dataset_key: str = "cifar10-100") -> str:
+    return ", ".join(f"{i}: {_class_display_name_for_dataset(dataset_key, int(i))}" for i in classes)
 
 
 def _pool_sort_key(pool_name: str) -> tuple[int, str]:
     text = str(pool_name or "").strip().upper()
     if text in _CIFAR10_POOL_ORDER:
         return (0, _CIFAR10_POOL_ORDER[text], text)
+    if text in _IMAGENET_POOL_ORDER:
+        return (1, _IMAGENET_POOL_ORDER[text], text)
     return (2, text)
 
 
-def _pool_members_label_for_pools(pool_names: list[str]) -> str:
+def _pool_members_label_for_pools(pool_names: list[str], dataset_key: str = "cifar10-100") -> str:
     classes: list[int] = []
     seen: set[int] = set()
     for pool_name in pool_names:
-        for cls in CIFAR10_POOL_CLASSES.get(str(pool_name), []):
+        for cls in _pool_classes_for_dataset(str(pool_name), dataset_key):
             if cls not in seen:
                 seen.add(cls)
                 classes.append(cls)
-    return _pool_members_label(classes)
+    return _pool_members_label(classes, dataset_key=dataset_key)
 
 
 def _parse_pool_folder_token(known_folder: str):
     token = str(known_folder or "").replace("\\", "/").split("/", 1)[0]
-    m = re.match(r"^pool_(Full|[A-Ma-m])([1-9]\d*)$", token)
+    m = re.match(r"^pool_(Full|[A-Za-z])((?:v)?[1-9]\d*)$", token, flags=re.IGNORECASE)
     if not m:
-        return None, None
+        known_match = re.match(r"^Known_([0-9_]+)$", token)
+        if not known_match:
+            return None, None
+        try:
+            known_classes = tuple(sorted(int(x) for x in known_match.group(1).split("_") if x != ""))
+        except ValueError:
+            return None, None
+        reverse = {tuple(sorted(v)): k for k, v in CIFAR10_POOL_CLASSES.items()}
+        pool_base = reverse.get(known_classes)
+        return (pool_base, "1") if pool_base else (None, None)
     pool_base = m.group(1)
     if pool_base.lower() == "full":
         pool_base = "A"
@@ -2026,7 +2213,7 @@ def _cached_pool_result_summary(
     for cfg_key, key_metrics in data.items():
         model, optimizer, epochs, batch_size, cd_lr, weight_decay, momentum = cfg_key
         for (method, dataset, known_folder), metrics in key_metrics.items():
-            if str(dataset) != "cifar10-100":
+            if str(dataset) not in {"cifar10-100", "imagenet"}:
                 continue
             pool_base, pool_version = _parse_pool_folder_token(known_folder)
             if pool_base is None:
@@ -2058,8 +2245,8 @@ def _cached_pool_result_summary(
         return pd.DataFrame(columns=["Pool", "Pool variant", "Method", "Model", "Optimizer", "Epochs", "Batch size", "LR", "Weight decay", "Momentum", "AUROC", "CSA"])
     out = pd.DataFrame(rows)
     out = out.groupby(["Pool", "Pool variant", "Method", "Model"], as_index=False).agg({"AUROC": "mean", "CSA": "mean"})
-    out["Pool"] = pd.Categorical(out["Pool"], categories=list(CIFAR10_POOL_CLASSES.keys()), ordered=True)
-    out["Pool variant"] = pd.Categorical(out["Pool variant"], categories=["1", "2", "3", "4"], ordered=True)
+    out["Pool"] = pd.Categorical(out["Pool"], categories=list(CIFAR10_POOL_CLASSES.keys()) + list(IMAGENET_DUMMY_POOL_CLASSES.keys()), ordered=True)
+    out["Pool variant"] = pd.Categorical(out["Pool variant"], categories=["1", "2", "3", "4", "v1000", "v500"], ordered=True)
     out = out.sort_values(["Pool", "Pool variant", "Method", "Model"]).reset_index(drop=True)
     return out
 
@@ -2115,7 +2302,7 @@ def _pool_intra_same_class_multiplier(method_display: str) -> int:
 
 
 def _pool_variant_sample_cap(variant: str) -> float | None:
-    value = LARGE_VARIANT_MAX_PER_CLASS.get(str(variant))
+    value = {"v1000": 1000, "v500": 500}.get(str(variant), LARGE_VARIANT_MAX_PER_CLASS.get(str(variant)))
     return None if value is None else float(value)
 
 
@@ -2424,11 +2611,7 @@ NEGATIVE_BANK_DATASET_OPTIONS = [
     ("cifar100", "CIFAR-100"),
     ("mnist", "MNIST"),
     ("emnist", "EMNIST Letters"),
-    ("fashion-mnist", "FashionMNIST"),
-    ("svhn", "SVHN"),
-    ("tiny-imagenet", "TinyImageNet"),
-    ("cifar10-100", "CIFAR-10+100"),
-    ("mnist-emnist", "MNIST+EMNIST"),
+    ("imagenet", "ImageNet-64"),
 ]
 
 
@@ -2467,6 +2650,8 @@ def _negative_bank_launch(
         "--permutation-path",
         str(PROJECT_ROOT / "data" / "openmix_neg_banks" / "permutations.pt"),
     ]
+    if str(dataset).strip().lower() == "imagenet":
+        cmd.extend(["--bank-dtype", "float16"])
     if action == "recompute":
         cmd.append("--force")
     return log_path, cmd
@@ -2767,6 +2952,7 @@ _SIM_DATASET_DISPLAY = {
     "cifar10": "CIFAR-10",
     "cifar10-100": "CIFAR",
     "cifar10+cifar100": "CIFAR-10 + CIFAR-100",
+    "imagenet": "ImageNet-64",
 }
 
 # Fixed paths / device for dashboard runs (no sidebar fields).
@@ -2775,7 +2961,24 @@ SIM_FIXED_RESULT_DIR = "similarity_result"
 SIM_FIXED_EVAL_BATCH_SIZE = 256
 
 # Local similarity slots (labels align with Home sidebar `QUEUE_LABELS`).
-_SIM_QUEUE_LABELS = ("Queue A", "Queue B", "Queue C", "Queue D")
+_SIM_QUEUE_LABELS = (
+    "Queue 1 - Custom disc",
+    "Queue 2 - Custom SSL",
+    "Queue 3 - DINO",
+    "Queue 4 - Image space",
+)
+_SIM_FIXED_QUEUE_BY_TASK = {
+    "custom_discriminative": 0,
+    "custom_ssl": 1,
+    "pretrained": 2,
+    "image": 3,
+}
+_SIM_FIXED_QUEUE_CAPTIONS = {
+    "custom_discriminative": "Queue 1: custom discriminative embeddings",
+    "custom_ssl": "Queue 2: custom SSL embeddings",
+    "pretrained": "Queue 3: DINO/pretrained embedding metrics",
+    "image": "Queue 4: image-space metrics",
+}
 
 
 def _fixed_similarity_device() -> str:
@@ -2800,7 +3003,9 @@ def _sim_migrate_legacy_sidebar_keys():
     elif legacy_task_kind == "DINOv2 semantic metrics":
         st.session_state["sim_task_kind"] = "pretrained"
     elif legacy_task_kind == "Train custom model + evaluate embeddings":
-        st.session_state["sim_task_kind"] = "custom"
+        st.session_state["sim_task_kind"] = "custom_discriminative"
+    elif legacy_task_kind == "custom":
+        st.session_state["sim_task_kind"] = "custom_discriminative"
     if st.session_state.get("sim_sidebar_view") not in SIDEBAR_VIEW_OPTIONS:
         st.session_state["sim_sidebar_view"] = "Task launcher"
     if "sim_epochs_pill" in st.session_state:
@@ -3058,7 +3263,7 @@ def _sim_queue_progress_values(state: dict, progress: dict | None):
     current = progress.get("class_position") or progress.get("current")
     total = progress.get("class_total") or progress.get("total")
     stage = progress.get("stage_label") or state.get("stage_label") or default_stage
-    if task_kind in {"custom_train", "diversity_custom_train", "custom_metrics"}:
+    if task_kind in {"custom_train", "diversity_custom_train", "custom_metrics"} or task_kind.startswith("custom_"):
         label = "Job progress"
         current = progress.get("job_index") or progress.get("current") or state.get("current_job_index")
         total = progress.get("job_total") or progress.get("total") or state.get("job_count")
@@ -3122,8 +3327,16 @@ def _sim_task_kind_display(task_kind: str) -> str:
     mapping = {
         "image_space": "Image space",
         "semantic_dino": "Pretrained emb",
+        "custom_discriminative": "Custom discriminative",
+        "custom_ssl": "Custom SSL",
         "custom_train": "Custom training",
         "custom_metrics": "Custom metrics",
+        "custom_discriminative_train": "Custom discriminative training",
+        "custom_ssl_train": "Custom SSL training",
+        "custom_originals_train": "Custom discriminative training",
+        "custom_discriminative_metrics": "Custom discriminative metrics",
+        "custom_ssl_metrics": "Custom SSL metrics",
+        "custom_originals_metrics": "Custom discriminative metrics",
         "diversity_custom_train": "Custom training",
     }
     return mapping.get(str(task_kind or "").strip(), str(task_kind or "-"))
@@ -3168,6 +3381,13 @@ def _sim_queue_kill_pid(pid) -> None:
 TASK_RUNNER = PROJECT_ROOT / "dashboard" / "run_diversity_metrics_task.py"
 DIVERSITY_TRAINING_RUNNER = PROJECT_ROOT / "dashboard" / "diversity_training_runner.py"
 CUSTOM_MODEL_OPTIONS = ["SimpleCNN4", "vgg11", "resnet18"]
+CUSTOM_MODEL_OPTIONS_IMAGENET = [
+    "SimpleCNNImageNet",
+    "SimpleCNN2ImageNet",
+    "SimpleCNN3ImageNet",
+    "SimpleCNN4ImageNet",
+    "SimpleCNN5ImageNet",
+]
 CUSTOM_RESULT_ROOT = "geometry_results/diversity"
 CUSTOM_TRAINING_SEEDS = [1, 2, 3]
 CUSTOM_TRAINING_DATASETS = {
@@ -3185,24 +3405,28 @@ CUSTOM_TRAINING_DATASETS = {
         "epochs": 100,
         "batch_size": 128,
     },
+    "imagenet": {
+        "label": "ImageNet-64",
+        "train_dataset": "imagenet",
+        "known_classes": "110",
+        "epochs": 100,
+        "ssl_epochs": 300,
+        "batch_size": 64,
+        "pool": "A",
+        "pool_version": "v1000",
+    },
 }
 DATA_POPULATION_OPTIONS = [
-    ("originals", "Basic"),
-    ("positive", "Positive"),
-    ("negative", "Negative"),
-    ("combined", "Combined"),
+    ("originals", "Discriminative"),
+    ("ssl", "SSL"),
 ]
 DATA_POPULATION_TO_METHOD = {
     "originals": "none",
-    "positive": "pos",
-    "negative": "negative",
-    "combined": "combined",
+    "ssl": "ssl",
 }
 DATA_POPULATION_TO_TRAIN_METHOD = {
     "originals": "none",
-    "positive": "pos",
-    "negative": "openmix_bank",
-    "combined": "openmix_bank_ra",
+    "ssl": "ssl",
 }
 
 
@@ -3210,6 +3434,8 @@ def _custom_method_population_key(method: str) -> str:
     s = str(method or "").strip().lower()
     if s in ("none", "originals", "basic"):
         return "originals"
+    if s in ("ssl", "contrastive_ssl", "ssl_contrastive", "contrastive_positive", "simclr"):
+        return "ssl"
     if s in ("pos", "positive", "pair:rand-augment", "rand-augment"):
         return "positive"
     if s in ("negative", "openmix_bank"):
@@ -3224,12 +3450,20 @@ def _custom_training_dataset_for_display(dataset_key: str) -> str:
     return str(cfg.get("train_dataset") or dataset_key)
 
 
+def _custom_model_options_for_dataset(dataset_key: str) -> list[str]:
+    if str(dataset_key).strip().lower() == "imagenet":
+        return list(CUSTOM_MODEL_OPTIONS_IMAGENET)
+    return list(CUSTOM_MODEL_OPTIONS)
+
+
 def _known_side_dataset_key(dataset_key: str) -> str:
     key = str(dataset_key)
     if key == "cifar10-100":
         return "cifar10"
     if key == "mnist-emnist":
         return "mnist"
+    if key == "imagenet":
+        return "imagenet"
     return key
 
 
@@ -3245,7 +3479,12 @@ def _custom_display_dataset_for_training(dataset_key: str) -> str:
     return dataset_s
 
 
-def _custom_training_status_rows(result_root_text: str, *, dataset_key: str | None = None) -> pd.DataFrame:
+def _custom_training_status_rows(
+    result_root_text: str,
+    *,
+    dataset_key: str | None = None,
+    population_filter: set[str] | None = None,
+) -> pd.DataFrame:
     result_root = resolve_result_path(result_root_text)
     rows = []
     runs = discover_custom_model_runs(result_root)
@@ -3265,8 +3504,10 @@ def _custom_training_status_rows(result_root_text: str, *, dataset_key: str | No
     for display_dataset, dataset_cfg in dataset_items:
         training_dataset = str(dataset_cfg["train_dataset"])
         for population_key, population_label in DATA_POPULATION_OPTIONS:
+            if population_filter is not None and str(population_key) not in population_filter:
+                continue
             saved_method = DATA_POPULATION_TO_METHOD[population_key]
-            for model_name in CUSTOM_MODEL_OPTIONS:
+            for model_name in _custom_model_options_for_dataset(display_dataset):
                 for seed in CUSTOM_TRAINING_SEEDS:
                     run = run_index.get((training_dataset, str(model_name), int(seed), str(population_key)))
                     run_dir = Path(str(run.get("run_dir"))) if run else None
@@ -3293,9 +3534,9 @@ def _custom_training_status_rows(result_root_text: str, *, dataset_key: str | No
     return pd.DataFrame(rows)
 
 
-def _render_custom_model_readiness(custom_runs: list[dict[str, object]]) -> None:
+def _render_custom_model_readiness(custom_runs: list[dict[str, object]], *, population_filter: set[str] | None = None) -> None:
     st.markdown("### Custom Model Readiness")
-    status_df = _custom_training_status_rows(CUSTOM_RESULT_ROOT)
+    status_df = _custom_training_status_rows(CUSTOM_RESULT_ROOT, population_filter=population_filter)
     if status_df.empty:
         st.info("No custom model training status is available.")
         return
@@ -3380,7 +3621,9 @@ def _launch_pending_custom_queue(slot_index: int) -> None:
     if not jobs:
         raise RuntimeError("No queued jobs were found in this queue.")
     task_kind = str(state.get("task_kind") or "custom_train")
-    if task_kind not in {"custom_train", "diversity_custom_train"}:
+    if task_kind not in {"custom_train", "diversity_custom_train"} and not (
+        task_kind.startswith("custom_") and task_kind.endswith("_train")
+    ):
         return _launch_pending_metric_queue(slot_index)
     if any(not isinstance(job, dict) or not job.get("config") for job in jobs):
         raise RuntimeError("This queue contains legacy custom-training commands. Reset the queue and queue missing custom models again.")
@@ -3391,7 +3634,7 @@ def _launch_pending_custom_queue(slot_index: int) -> None:
         "status": "launching",
         "slot_index": int(slot_index),
         "queue_label": str(slot.get("queue_label") or f"Queue {slot_index + 1}"),
-        "task_kind": "diversity_custom_train",
+        "task_kind": task_kind,
         "label": str(state.get("label") or f"{len(jobs)} queued custom jobs")[:220],
         "cmd_display": cmd_display,
         "log_path": str(log_path),
@@ -3570,8 +3813,8 @@ def _custom_queue_reset_to_idle(slot_index: int) -> None:
         pass
 
 
-def _missing_custom_model_specs() -> list[dict[str, object]]:
-    status_df = _custom_training_status_rows(CUSTOM_RESULT_ROOT)
+def _missing_custom_model_specs(population_filter: set[str] | None = None) -> list[dict[str, object]]:
+    status_df = _custom_training_status_rows(CUSTOM_RESULT_ROOT, population_filter=population_filter)
     if status_df.empty:
         return []
     missing = status_df[status_df["Checkpoint"] != "saved"].copy()
@@ -3596,6 +3839,7 @@ def _missing_custom_model_specs() -> list[dict[str, object]]:
 def _custom_train_job_for_spec(spec: dict[str, object]) -> dict[str, object]:
     dataset_key = str(spec.get("dataset_key") or _custom_display_dataset_for_training(str(spec.get("training_dataset") or "cifar10+cifar100")))
     dataset_cfg = CUSTOM_TRAINING_DATASETS.get(dataset_key, CUSTOM_TRAINING_DATASETS["cifar10-100"])
+    is_ssl = str(spec.get("population") or "").strip().lower() == "ssl"
     return {
         "dataset": str(dataset_cfg["train_dataset"]),
         "method": str(spec["method"]),
@@ -3608,6 +3852,8 @@ def _custom_train_job_for_spec(spec: dict[str, object]) -> dict[str, object]:
         "device": _fixed_similarity_device(),
         "epochs": int(dataset_cfg["epochs"]),
         "batch_size": int(dataset_cfg["batch_size"]),
+        "pool": str(dataset_cfg.get("pool") or ""),
+        "pool_version": str(dataset_cfg.get("pool_version") or ""),
         "lr": 0.01,
         "optimizer": "sgd",
         "momentum": 0.9,
@@ -3619,6 +3865,16 @@ def _custom_train_job_for_spec(spec: dict[str, object]) -> dict[str, object]:
         "grid_size": 2,
         "neg_integration": "kplus1",
         "openmix_bank_active_augs": "0,1,2,3",
+        "ssl_method": "contrastive_positive" if is_ssl else "none",
+        "ssl_epochs": int(dataset_cfg.get("ssl_epochs", dataset_cfg["epochs"])),
+        "ssl_lr": 1e-3,
+        "ssl_weight_decay": 1e-5,
+        "ssl_temperature": 0.2,
+        "ssl_eval_every": 5,
+        "ssl_patience": 10,
+        "ssl_min_delta": 1e-4,
+        "ssl_monitor": "neighborhood_purity_k10",
+        "ssl_eval_max_samples": 4096,
     }
 
 
@@ -3850,87 +4106,6 @@ def _queue_launcher_script_text(
     )
 
 
-def _launch_queue_process(slot_index: int, argv: list[str], label: str, *, task_kind: str) -> None:
-    slots = st.session_state.get("_sim_slots", [])
-    target_slot = slots[slot_index]
-    task_kind_id = {
-        "image": "image_space",
-        "pretrained": "semantic_dino",
-        "custom": "custom_metrics",
-    }.get(str(task_kind), str(task_kind))
-    state_path = Path(target_slot["state_path"])
-    progress_path = Path(target_slot["progress_path"])
-    log_path = Path(target_slot["log_path"])
-    launcher_path = Path(target_slot["launcher_path"])
-    cmd_display = subprocess.list2cmdline(argv)
-    job = {"argv": argv, "label": label}
-
-    log_path.write_text("", encoding="utf-8")
-    progress_path.write_text("", encoding="utf-8")
-    initial_state = {
-        "status": "launching",
-        "slot_index": int(slot_index),
-        "queue_label": str(target_slot.get("queue_label") or f"Queue {slot_index + 1}"),
-        "task_kind": task_kind_id,
-        "label": str(label)[:220],
-        "cmd_display": cmd_display,
-        "log_path": str(log_path),
-        "progress_path": str(progress_path),
-        "started_at": datetime.now().isoformat(timespec="seconds"),
-        "job_count": 1,
-        "current_job_index": 0,
-        "current_job_label": str(label)[:220],
-        "pending_jobs": [],
-        "completed_jobs": [],
-        "failed_jobs": [],
-    }
-    _sim_write_json(state_path, initial_state)
-    launcher_path.write_text(
-        _queue_launcher_script_text(
-            state_path=state_path,
-            progress_path=progress_path,
-            log_path=log_path,
-            jobs=[job],
-            task_kind_id=task_kind_id,
-            queue_label=str(target_slot.get("queue_label") or f"Queue {slot_index + 1}"),
-            launch_label=str(label)[:220],
-            start_index=0,
-        ),
-        encoding="utf-8",
-    )
-
-    try:
-        if sys.platform == "win32":
-            subprocess.Popen(
-                ["cmd", "/c", "start", f"Data Queue {slot_index + 1}", sys.executable, "-u", str(launcher_path)],
-                cwd=str(PROJECT_ROOT),
-            )
-        else:
-            with open(log_path, "a", encoding="utf-8") as lf:
-                subprocess.Popen(
-                    [sys.executable, "-u", str(launcher_path)],
-                    cwd=str(PROJECT_ROOT),
-                    stdout=lf,
-                    stderr=subprocess.STDOUT,
-                    stdin=subprocess.DEVNULL,
-                    close_fds=False,
-                    start_new_session=True,
-                )
-    except Exception as exc:
-        failure_state = dict(initial_state)
-        failure_state["status"] = "failed"
-        failure_state["ended_at"] = datetime.now().isoformat(timespec="seconds")
-        failure_state["error"] = str(exc)
-        _sim_write_json(state_path, failure_state)
-        raise
-
-    target_slot["label"] = str(label)[:220]
-    target_slot["cmd_display"] = cmd_display
-    target_slot["task_kind"] = task_kind_id
-    slots[slot_index] = target_slot
-    st.session_state["_sim_slots"] = slots
-
-
 def _sidebar_single_choice(label: str, options: list, key: str, *, format_func=None, default_index: int = 0, horizontal: bool = True):
     options = list(options)
     if not options:
@@ -4015,6 +4190,7 @@ section_choice = st.radio(
 with st.sidebar:
     launch_clicked = False
     launch_argv = []
+    launch_jobs = []
     launch_label = ""
     queue_slot_idx = 0
     sidebar_view = _sidebar_single_choice("Sidebar view", list(SIDEBAR_VIEW_OPTIONS), "sim_sidebar_view", default_index=0)
@@ -4023,14 +4199,6 @@ with st.sidebar:
             "Queue metric recomputes or fixed custom-model training jobs. "
             f"Data: `{SIM_FIXED_DATADIR}`. Device when launched: **{_fixed_similarity_device()}**."
         )
-        if _HAS_ST_PILLS:
-            st.pills("Queue", options=list(_SIM_QUEUE_LABELS), selection_mode="single", key="sim_task_queue_pick")
-            queue_label = st.session_state.get("sim_task_queue_pick", _SIM_QUEUE_LABELS[0])
-            if queue_label not in _SIM_QUEUE_LABELS:
-                queue_label = _SIM_QUEUE_LABELS[0]
-        else:
-            queue_label = st.radio("Queue", options=list(_SIM_QUEUE_LABELS), horizontal=True, key="sim_task_queue_pick")
-        queue_slot_idx = list(_SIM_QUEUE_LABELS).index(queue_label)
         if _HAS_ST_PILLS:
             st.pills(
                 "Task",
@@ -4049,6 +4217,8 @@ with st.sidebar:
                 key="sim_task_kind",
                 format_func=lambda x: TASK_KIND_LABELS.get(x, x),
             )
+        queue_slot_idx = int(_SIM_FIXED_QUEUE_BY_TASK.get(str(task_kind), 0))
+        st.caption(_SIM_FIXED_QUEUE_CAPTIONS.get(str(task_kind), _SIM_QUEUE_LABELS[queue_slot_idx]))
 
         if task_kind in ("image", "pretrained"):
             dataset_options = [key for key, _ in _DIVERSITY_DATASET_OPTIONS]
@@ -4061,24 +4231,21 @@ with st.sidebar:
             if task_kind == "image":
                 split_task = _sidebar_single_choice("Split", ["test", "train"], "sim_task_split", format_func=lambda x: str(x).title())
                 recompute_task = st.checkbox("Force recompute", value=False, key="sim_task_force")
+                image_metric_labels = {key: label for key, label, _scope in IMAGE_TASK_METRIC_OPTIONS}
+                image_metric_scope = {key: scope for key, _label, scope in IMAGE_TASK_METRIC_OPTIONS}
                 image_metric_choices = _sidebar_multi_choice(
                     "Image metrics",
-                    ["within", "inter", "neighborhood_purity", "mean_class_margin"],
+                    [key for key, _label, _scope in IMAGE_TASK_METRIC_OPTIONS],
                     "sim_task_image_metrics",
-                    default=["within"],
-                    format_func=lambda x: {
-                        "within": "Intra-class diversity",
-                        "inter": "Inter-class diversity",
-                        "neighborhood_purity": "Neighborhood purity",
-                        "mean_class_margin": "Mean class margin",
-                    }.get(x, x),
+                    default=["pixel_l1_to_mean"],
+                    format_func=lambda x: image_metric_labels.get(x, x),
                 )
-                needs_image_geometry = bool({"neighborhood_purity", "mean_class_margin"} & set(image_metric_choices))
-                if "within" in image_metric_choices and "inter" in image_metric_choices or needs_image_geometry and ("within" in image_metric_choices or "inter" in image_metric_choices):
+                selected_image_metrics = list(image_metric_choices) or ["pixel_l1_to_mean"]
+                selected_image_scopes = {image_metric_scope.get(metric, "within") for metric in selected_image_metrics}
+                needs_image_geometry = "geometry" in selected_image_scopes
+                if {"within", "inter"}.issubset(selected_image_scopes):
                     scope_choice_task = "both"
-                elif needs_image_geometry:
-                    scope_choice_task = "geometry"
-                elif "inter" in image_metric_choices:
+                elif "inter" in selected_image_scopes:
                     scope_choice_task = "inter"
                 else:
                     scope_choice_task = "within"
@@ -4167,37 +4334,48 @@ with st.sidebar:
                     launch_argv.append("--recompute")
                 image_count_label = "all images" if int(max_images_task) <= 0 else f"{int(max_images_task)} images/class"
                 lab_pair_label = "all LAB pairs" if int(lab_pairs_task) <= 0 else f"{int(lab_pairs_task)} LAB pairs/class"
-                launch_label = f"Image space | {scope_choice_task} | {dataset_key_task} | {split_task} | {image_count_label} | {lab_pair_label}"
+                image_scope_labels = {
+                    "within": "intra spread",
+                    "inter": "inter distance",
+                    "geometry": "geometry",
+                    "both": "all",
+                }
+                launch_jobs = []
+                for metric_key in selected_image_metrics:
+                    image_scope = image_metric_scope.get(str(metric_key), "within")
+                    job_argv = list(launch_argv)
+                    scope_pos = job_argv.index("--scope") + 1
+                    job_argv[scope_pos] = str(image_scope)
+                    label_scope = image_metric_labels.get(str(metric_key), image_scope_labels.get(str(image_scope), str(image_scope)))
+                    launch_jobs.append(
+                        {
+                            "argv": job_argv,
+                            "label": f"Image space | {label_scope} | {dataset_key_task} | {split_task} | {image_count_label} | {lab_pair_label}",
+                        }
+                    )
+                scope_label = "+".join(image_metric_labels.get(str(metric), str(metric)) for metric in selected_image_metrics)
+                launch_label = f"Image space | {scope_label} | {dataset_key_task} | {split_task} | {image_count_label} | {lab_pair_label}"
             else:
-                batch_size_task = 64
+                batch_size_task = 32
                 max_images_task = _sidebar_single_choice(
                     "Images / class",
-                    [128, 256, 512, 0],
+                    [0, 128, 256, 512],
                     "sim_task_max_imgs_dino",
                     format_func=lambda x: "Full" if int(x) <= 0 else str(x),
                     default_index=0,
                 )
-                semantic_metric_labels = {
-                    "within": "Within-class diversity",
-                    "inter": "Inter-class diversity",
-                    "intrinsic_dimension": "Intrinsic dimension",
-                    "neighborhood_purity": "Neighborhood purity",
-                    "mean_class_margin": "Mean class margin",
-                }
+                semantic_metric_labels = {key: label for key, label, _scope in SEMANTIC_TASK_METRIC_OPTIONS}
+                semantic_metric_scope = {key: scope for key, _label, scope in SEMANTIC_TASK_METRIC_OPTIONS}
                 selected_semantic_metrics = _sidebar_multi_choice(
-                    "Metric groups",
-                    options=["within", "inter", "intrinsic_dimension", "neighborhood_purity", "mean_class_margin"],
-                    default=["within", "inter", "intrinsic_dimension", "neighborhood_purity", "mean_class_margin"],
+                    "Metrics",
+                    options=[key for key, _label, _scope in SEMANTIC_TASK_METRIC_OPTIONS],
+                    default=[key for key, _label, _scope in SEMANTIC_TASK_METRIC_OPTIONS],
                     key="sim_task_dino_metric_groups",
                     format_func=lambda x: semantic_metric_labels.get(x, x),
                 )
-                selected_semantic_scopes = []
-                if "within" in selected_semantic_metrics:
-                    selected_semantic_scopes.append("within")
-                if "inter" in selected_semantic_metrics:
-                    selected_semantic_scopes.append("inter")
-                if {"intrinsic_dimension", "neighborhood_purity", "mean_class_margin"} & set(selected_semantic_metrics):
-                    selected_semantic_scopes.append("geometry")
+                if not selected_semantic_metrics:
+                    selected_semantic_metrics = [key for key, _label, _scope in SEMANTIC_TASK_METRIC_OPTIONS]
+                selected_semantic_scopes = list(dict.fromkeys(semantic_metric_scope.get(str(metric), "within") for metric in selected_semantic_metrics))
                 if not selected_semantic_scopes:
                     selected_semantic_scopes = ["geometry"]
                 preview_scope = "semantic_geometry" if "geometry" in selected_semantic_scopes else (
@@ -4206,7 +4384,7 @@ with st.sidebar:
                 if preview_scope == "semantic_geometry":
                     preview_key = {
                         "dataset_key": dataset_key_task,
-                        "use_train": True,
+                        "use_train": False,
                         "max_images_per_class": int(max_images_task),
                         "batch_size": int(batch_size_task),
                         "source_kind": "dino",
@@ -4220,7 +4398,7 @@ with st.sidebar:
                 elif preview_scope == "semantic_inter":
                     preview_key = {
                         "dataset_key": _INTER_DATASET_TO_COMPUTE_KEY.get(str(dataset_key_task), str(dataset_key_task)),
-                        "use_train": True,
+                        "use_train": False,
                         "max_images_per_class": int(max_images_task),
                         "batch_size": int(batch_size_task),
                         "source_kind": "dino",
@@ -4231,7 +4409,7 @@ with st.sidebar:
                 else:
                     preview_key = {
                         "dataset_key": dataset_key_task,
-                        "use_train": True,
+                        "use_train": False,
                         "max_images_per_class": int(max_images_task),
                         "batch_size": int(batch_size_task),
                         "source_kind": "dino",
@@ -4251,7 +4429,7 @@ with st.sidebar:
                     "--dataset",
                     dataset_key_task,
                     "--split",
-                    "train",
+                    "test",
                     "--datadir",
                     SIM_FIXED_DATADIR,
                     "--max_images_per_class",
@@ -4267,30 +4445,52 @@ with st.sidebar:
                     "--device",
                     _fixed_similarity_device(),
                 ]
-                for scope in selected_semantic_scopes:
-                    launch_argv.extend(["--semantic_scope", str(scope)])
                 launch_argv.append("--recompute")
-                scope_label = ", ".join(semantic_metric_labels.get(s, s) for s in selected_semantic_metrics)
                 image_count_label = "full" if int(max_images_task) <= 0 else f"{int(max_images_task)}/class"
+                launch_jobs = []
+                for metric_key in selected_semantic_metrics:
+                    metric_scope = semantic_metric_scope.get(str(metric_key), "within")
+                    job_argv = list(launch_argv)
+                    job_argv.extend(["--semantic_scope", str(metric_scope)])
+                    metric_label = semantic_metric_labels.get(str(metric_key), str(metric_key))
+                    launch_jobs.append(
+                        {
+                            "argv": job_argv,
+                            "label": f"Pretrained emb | {metric_label} | {dataset_key_task} | test | {image_count_label} | bs=32",
+                        }
+                    )
+                scope_label = ", ".join(semantic_metric_labels.get(str(s), str(s)) for s in selected_semantic_metrics)
                 launch_label = (
-                    f"Pretrained emb | {dataset_key_task} | train | {image_count_label} | bs=64 | "
+                    f"Pretrained emb | {dataset_key_task} | test | {image_count_label} | bs=32 | "
                     f"{scope_label}"
                 )
         else:
+            selected_population_key = "ssl" if str(task_kind) == "custom_ssl" else "originals"
+            selected_population_label = dict(DATA_POPULATION_OPTIONS).get(selected_population_key, selected_population_key)
             dataset_key_task = ", ".join(str(cfg["train_dataset"]) for cfg in CUSTOM_TRAINING_DATASETS.values())
-            st.caption("Training datasets: CIFAR and MNIST complete class spaces for custom embeddings.")
+            st.caption(
+                f"{selected_population_label} custom embeddings only. "
+                "Training datasets: CIFAR, MNIST, and ImageNet complete class spaces."
+            )
             st.caption(
                 "Data-geometry custom embedding models are saved separately from experiment results. "
                 f"Output root: `{CUSTOM_RESULT_ROOT}`."
             )
-            missing_specs = _missing_custom_model_specs()
+            missing_specs = _missing_custom_model_specs({selected_population_key})
             st.caption(f"Missing checkpoints: **{len(missing_specs)}**")
             with st.expander("Custom model availability", expanded=False):
-                _render_custom_model_readiness(_cached_custom_model_runs(CUSTOM_RESULT_ROOT))
-            queue_missing_clicked = st.button("Queue missing custom models", type="primary", key="sim_queue_missing_custom")
+                _render_custom_model_readiness(
+                    _cached_custom_model_runs(CUSTOM_RESULT_ROOT),
+                    population_filter={selected_population_key},
+                )
+            queue_missing_clicked = st.button(
+                f"Queue missing {selected_population_label.lower()} models",
+                type="primary",
+                key=f"sim_queue_missing_custom_{selected_population_key}",
+            )
             if queue_missing_clicked:
                 if not missing_specs:
-                    st.info("All expected data-geometry custom embedding checkpoints are already saved.")
+                    st.info(f"All expected {selected_population_label.lower()} custom embedding checkpoints are already saved.")
                 else:
                     _ensure_sim_slots()
                     slots_now = st.session_state.get("_sim_slots", [])
@@ -4301,39 +4501,47 @@ with st.sidebar:
                         jobs = []
                         for spec in missing_specs:
                             label = (
-                                f"Custom emb | {spec['dataset_label']} | {spec['population_label']} | {spec['model']} | "
+                                f"Custom {str(spec['population_label']).lower()} emb | {spec['dataset_label']} | {spec['model']} | "
                                 f"seed {int(spec['seed'])}"
                             )
                             jobs.append({"config": _custom_train_job_for_spec(spec), "label": label})
-                        queue_label = f"Custom training | {len(jobs)} queued jobs"
-                        _queue_jobs_pending(queue_slot_idx, jobs, label=queue_label, task_kind="custom_train")
+                        queue_label = f"Custom {selected_population_label.lower()} training | {len(jobs)} queued jobs"
+                        _queue_jobs_pending(
+                            queue_slot_idx,
+                            jobs,
+                            label=queue_label,
+                            task_kind=f"custom_{selected_population_key}_train",
+                        )
                         st.session_state["sim_queue_expanded_id"] = int(queue_slot_idx)
                         st.success(f"Queued {len(jobs)} missing custom model job(s) into {_SIM_QUEUE_LABELS[queue_slot_idx]}.")
                     st.rerun()
-            custom_runs_for_metrics = _cached_custom_model_runs(CUSTOM_RESULT_ROOT)
-            custom_scope_labels = {
-                "within": "Within-class diversity",
-                "inter": "Inter-class diversity",
-                "geometry": "Neighborhood purity / mean class margin",
-            }
+            custom_runs_for_metrics = [
+                r for r in _cached_custom_model_runs(CUSTOM_RESULT_ROOT)
+                if _custom_method_population_key(str(r.get("method"))) == selected_population_key
+            ]
+            custom_scope_labels = {key: label for key, label, _scope in SEMANTIC_TASK_METRIC_OPTIONS}
+            custom_metric_scope = {key: scope for key, _label, scope in SEMANTIC_TASK_METRIC_OPTIONS}
             selected_custom_scopes = _sidebar_multi_choice(
-                "Custom metric groups",
-                options=["within", "inter", "geometry"],
-                default=["within", "inter", "geometry"],
+                "Custom metrics",
+                options=[key for key, _label, _scope in SEMANTIC_TASK_METRIC_OPTIONS],
+                default=[key for key, _label, _scope in SEMANTIC_TASK_METRIC_OPTIONS],
                 key="sim_task_custom_metric_groups",
                 format_func=lambda x: custom_scope_labels.get(x, x),
             )
             if not selected_custom_scopes:
-                selected_custom_scopes = ["within", "inter"]
+                selected_custom_scopes = [key for key, _label, _scope in SEMANTIC_TASK_METRIC_OPTIONS]
             metric_jobs = []
             for run in custom_runs_for_metrics:
                 for seed in run.get("seeds", []) or []:
-                    scope_label = "+".join(str(s) for s in selected_custom_scopes)
-                    label = f"Custom metrics ({scope_label}) | {run.get('dataset')} | {run.get('method')} | {run.get('model')} | seed {int(seed)}"
-                    metric_jobs.append({"argv": _custom_metrics_argv_for_run(run, int(seed), list(selected_custom_scopes)), "label": label})
+                    for metric_key in selected_custom_scopes:
+                        metric_scope = custom_metric_scope.get(str(metric_key), "within")
+                        metric_label = custom_scope_labels.get(str(metric_key), str(metric_key))
+                        pop_label = dict(DATA_POPULATION_OPTIONS).get(_custom_method_population_key(str(run.get("method"))), str(run.get("method")))
+                        label = f"Custom {pop_label.lower()} metrics ({metric_label}) | {run.get('dataset')} | {run.get('model')} | seed {int(seed)}"
+                        metric_jobs.append({"argv": _custom_metrics_argv_for_run(run, int(seed), [metric_scope]), "label": label})
             compute_metrics_clicked = st.button(
-                "Compute data geometry metrics from saved models",
-                key="sim_queue_custom_metrics",
+                f"Compute {selected_population_label.lower()} geometry metrics",
+                key=f"sim_queue_custom_metrics_{selected_population_key}",
                 disabled=not metric_jobs,
             )
             if compute_metrics_clicked:
@@ -4343,8 +4551,13 @@ with st.sidebar:
                 if str(state_now.get("status") or "").lower() in {"launching", "running"}:
                     st.error(f"{_SIM_QUEUE_LABELS[queue_slot_idx]} is busy. Pick an idle queue or wait.")
                 else:
-                    queue_label = f"Custom metrics | {len(metric_jobs)} queued jobs"
-                    _queue_jobs_pending(queue_slot_idx, metric_jobs, label=queue_label, task_kind="custom_metrics")
+                    queue_label = f"Custom {selected_population_label.lower()} metrics | {len(metric_jobs)} queued jobs"
+                    _queue_jobs_pending(
+                        queue_slot_idx,
+                        metric_jobs,
+                        label=queue_label,
+                        task_kind=f"custom_{selected_population_key}_metrics",
+                    )
                     st.session_state["sim_queue_expanded_id"] = int(queue_slot_idx)
                     st.success(f"Queued {len(metric_jobs)} custom metric job(s) into {_SIM_QUEUE_LABELS[queue_slot_idx]}.")
                 st.rerun()
@@ -4449,12 +4662,29 @@ if section_choice == "Data geometry analysis":
     if launch_clicked:
         _ensure_sim_slots()
         slots = st.session_state.get("_sim_slots", [])
-        idle = _sim_idle_queue_indices(slots)
-        if queue_slot_idx not in idle:
+        state_now = _sim_slot_state(slots[queue_slot_idx])
+        status_now = str(state_now.get("status") or "").lower()
+        if status_now in {"launching", "running"}:
             st.error(f"{_SIM_QUEUE_LABELS[queue_slot_idx]} is busy. Pick an idle queue or wait.")
+        elif not launch_argv and not launch_jobs:
+            st.error("No command was built for this task.")
         else:
             try:
-                _launch_queue_process(queue_slot_idx, launch_argv, launch_label, task_kind=str(task_kind))
+                task_kind_id = {
+                    "image": "image_space",
+                    "pretrained": "semantic_dino",
+                    "custom": "custom_metrics",
+                }.get(str(task_kind), str(task_kind))
+                jobs_to_queue = launch_jobs or [{"argv": list(launch_argv), "label": launch_label}]
+                _queue_jobs_pending(
+                    queue_slot_idx,
+                    jobs_to_queue,
+                    label=launch_label or _sim_task_kind_display(task_kind_id),
+                    task_kind=task_kind_id,
+                )
+                st.session_state["sim_queue_expanded_id"] = int(queue_slot_idx)
+                job_count_msg = f"{len(jobs_to_queue)} job(s)" if len(jobs_to_queue) > 1 else str(launch_label)
+                st.success(f"Queued {job_count_msg} into {_SIM_QUEUE_LABELS[queue_slot_idx]}.")
                 st.rerun()
             except Exception as exc:
                 st.error(str(exc))
@@ -4633,30 +4863,17 @@ st.markdown("---")
 if section_choice == "Data visualization":
     st.caption(
         "Augmentation preview: each row uses the same deterministic training sample. "
-        "Positive uses the dataloader's paired RandAugment path; Negative samples from the saved `.pt` bank by global train index."
+        "Positive uses the dataloader's paired curated RandAugment v2 path; Negative samples from the saved `.pt` bank by global train index."
     )
 
-    BANK_AUG_NAMES = ("openmixup", "shuffle", "noise", "black", "white")
-    BANK_NEG_VIZ_LABELS = {"bank_random": "Random bank mix"}
-    BANK_NEG_VIZ_LABELS.update({f"bank_slot:{i}": f"{name} (slot {i})" for i, name in enumerate(BANK_AUG_NAMES)})
     datadir_path = resolve_result_path(SIM_FIXED_DATADIR)
-    _bank_root = datadir_path / "openmix_neg_banks"
-    _supported_bank_datasets = ["mnist", "emnist", "cifar10", "cifar100", "fashion-mnist", "svhn", "tiny-imagenet", "cifar10+cifar100"]
-    _discovered_bank_datasets = [
-        d
-        for d in _supported_bank_datasets
-        if (_bank_root / d).is_dir() and any((_bank_root / d).glob(f"{d}_fulltrain_gc*_nv*.pt"))
-    ]
-    VIZ_DATASETS = _discovered_bank_datasets or ["mnist", "cifar10", "cifar100"]
+    VIZ_DATASETS = ["cifar10", "cifar100", "mnist", "emnist", "imagenet"]
     VIZ_DATASET_LABELS = {
         "mnist": "MNIST",
         "emnist": "EMNIST Letters",
-        "fashion-mnist": "Fashion-MNIST",
-        "svhn": "SVHN",
         "cifar10": "CIFAR-10",
         "cifar100": "CIFAR-100",
-        "cifar10+cifar100": "CIFAR-10 + CIFAR-100",
-        "tiny-imagenet": "Tiny ImageNet",
+        "imagenet": "ImageNet-64",
     }
 
     def _parse_known_classes_csv(s: str) -> list[int]:
@@ -4751,10 +4968,10 @@ if section_choice == "Data visualization":
         manual_bank = st.text_input("Manual bank `.pt` path", value="", key="data_viz_manual_bank_path").strip()
         bank_path = Path(manual_bank) if manual_bank else resolve_openmix_bank_path(ds_aug, 32, 5, datadir_path, "")
 
-    if ds_aug in {"mnist", "mnist-emnist", "emnist", "fashion-mnist"}:
+    if ds_aug in {"mnist", "emnist"}:
         BANK_AUG_NAMES = ("openmixup", "shuffle", "noise", "black", "white")
     else:
-        BANK_AUG_NAMES = ("openmixup", "opencutout", "opencutmix", "shuffle")
+        BANK_AUG_NAMES = ("openmixup", "opencutout", "opencutmix", "shuffle", "smoothshuffle", "cutpaste")
     BANK_NEG_VIZ_LABELS = {"bank_random": "Random bank mix"}
     BANK_NEG_VIZ_LABELS.update({f"bank_slot:{i}": f"{name} (slot {i})" for i, name in enumerate(BANK_AUG_NAMES)})
 
@@ -4789,7 +5006,7 @@ if section_choice == "Data visualization":
             train_bs=train_bs,
             test_bs=256,
             drop_last=False,
-            positive_aug="pair:rand-augment",
+            positive_aug="pair:rand-augment-v2",
             args=preview_args,
             return_train_sample_index=True,
             train_shuffle=False,
@@ -4841,8 +5058,8 @@ if section_choice == "Data visualization":
             st.caption("Basic: normalized training tensor only.")
             _row_three(X_no_aug, "Original", None, "Positive (n/a)", None, "Negative (n/a)", ds_aug)
         with aug_subtabs[1]:
-            st.caption("Positive: actual paired RandAugment output from the dataloader.")
-            _row_three(X_no_aug, "Original", X_pos_ra, "RandAugment", None, "Negative (n/a)", ds_aug)
+            st.caption("Positive: actual paired curated RandAugment v2 output from the dataloader.")
+            _row_three(X_no_aug, "Original", X_pos_ra, "RandAugment v2", None, "Negative (n/a)", ds_aug)
         with aug_subtabs[2]:
             st.caption("Negative: sampled from the selected saved bank slot or random bank pool.")
             _row_three(X_no_aug, "Original", None, "Positive (n/a)", X_neg_col, BANK_NEG_VIZ_LABELS.get(neg_mode, neg_mode), ds_aug)
@@ -4931,24 +5148,49 @@ elif section_choice == "Data geometry analysis":
     elif legacy_kind == "Inter class diversity":
         st.session_state["results_analysis_kind_v2"] = "Within-known inter-class diversity"
     elif legacy_kind == "Intra class diversity":
-        st.session_state["results_analysis_kind_v2"] = "Within-known intra-class/pool diversity"
+        st.session_state["results_analysis_kind_v2"] = "Within-known global spread"
     elif legacy_kind == "Known-unknown intra-class/pool diversity":
         st.session_state["results_analysis_kind_v2"] = "Known-unknown inter-class diversity"
     elif legacy_kind == "Neighborhood purity":
         st.session_state["results_analysis_kind_v2"] = "Within-known neighborhood purity"
     elif legacy_kind == "Mean class margin":
         st.session_state["results_analysis_kind_v2"] = "Within-known mean class margin"
-    result_kind = st.radio(
-        "Analysis type",
-        [
-            "Within-known intra-class/pool diversity",
+    analysis_groups = {
+        "Intra-class": [
+            "Within-known global spread",
+            "Within-known local spread",
+            "Within-known neighborhood density",
+            "Within-known intrinsic dimension",
+        ],
+        "Inter-class": [
+            "Within-known inter-class diversity",
+            "Known-unknown inter-class diversity",
             "Within-known neighborhood purity",
             "Within-known mean class margin",
-            "Within-known inter-class diversity",
             "Known-unknown neighborhood purity",
             "Known-unknown mean class margin",
-            "Known-unknown inter-class diversity",
         ],
+    }
+    current_kind = st.session_state.get("results_analysis_kind_v2") or "Within-known global spread"
+    current_group = next(
+        (group for group, options in analysis_groups.items() if current_kind in options),
+        "Intra-class",
+    )
+    if st.session_state.get("results_analysis_group_v2") not in analysis_groups:
+        st.session_state["results_analysis_group_v2"] = current_group
+    analysis_group = st.radio(
+        "Metric category",
+        list(analysis_groups.keys()),
+        horizontal=True,
+        index=list(analysis_groups.keys()).index(current_group),
+        key="results_analysis_group_v2",
+    )
+    group_options = analysis_groups[analysis_group]
+    if current_kind not in group_options:
+        st.session_state["results_analysis_kind_v2"] = group_options[0]
+    result_kind = st.radio(
+        "Analysis type",
+        group_options,
         horizontal=True,
         key="results_analysis_kind_v2",
     )
@@ -4961,24 +5203,36 @@ elif section_choice == "Data geometry analysis":
         key="data_diversity_dataset_selector_v2",
     )
     selected_dataset_key = dataset_label_to_key[selected_dataset_label]
-    population_labels = [label for _, label in DATA_POPULATION_OPTIONS]
-    population_label_to_key = {label: key for key, label in DATA_POPULATION_OPTIONS}
+    population_labels = [label for _key, label in DATA_POPULATION_OPTIONS]
     selected_population_label = st.radio(
-        "Method",
+        "Custom embedding",
         options=population_labels,
         horizontal=True,
-        key="data_diversity_population_selector_v2",
+        key="data_custom_embedding_population_v2",
     )
-    selected_population_key = population_label_to_key[selected_population_label]
+    selected_population_key = next(
+        (key for key, label in DATA_POPULATION_OPTIONS if label == selected_population_label),
+        "originals",
+    )
     geometry_analysis = result_kind in {
+        "Within-known neighborhood density",
+        "Within-known intrinsic dimension",
         "Within-known neighborhood purity",
         "Within-known mean class margin",
         "Known-unknown neighborhood purity",
         "Known-unknown mean class margin",
     }
     known_unknown_geometry = result_kind in {"Known-unknown neighborhood purity", "Known-unknown mean class margin"}
-    within_analysis = result_kind == "Within-known intra-class/pool diversity" or (
-        geometry_analysis and not known_unknown_geometry
+    intra_global_analysis = result_kind == "Within-known global spread"
+    intra_local_analysis = result_kind == "Within-known local spread"
+    intra_density_analysis = result_kind == "Within-known neighborhood density"
+    intra_id_analysis = result_kind == "Within-known intrinsic dimension"
+    within_analysis = (
+        intra_global_analysis
+        or intra_local_analysis
+        or intra_density_analysis
+        or intra_id_analysis
+        or (geometry_analysis and not known_unknown_geometry)
     )
     if result_kind in {"Within-known inter-class diversity", "Known-unknown inter-class diversity"}:
         metric_family = "Custom embedding metrics"
@@ -4992,15 +5246,19 @@ elif section_choice == "Data geometry analysis":
         )
 
     if within_analysis or known_unknown_geometry:
-        dataset_key = _known_unknown_dataset_key(selected_dataset_key) if known_unknown_geometry else selected_dataset_key
+        dataset_key = _known_unknown_dataset_key(selected_dataset_key) if known_unknown_geometry else _known_side_dataset_key(selected_dataset_key)
         st.markdown(f"### {dict(_DIVERSITY_DATASET_OPTIONS).get(dataset_key, dataset_key)}")
         geometry_prefixes = ()
         geometry_metric_kind = "purity" if "purity" in result_kind.lower() else "margin"
         geometry_relation = "known_unknown" if known_unknown_geometry else "within"
-        if "purity" in result_kind.lower():
+        if intra_density_analysis:
+            geometry_prefixes = ("neighborhood_density",)
+        elif intra_id_analysis:
+            geometry_prefixes = ("intrinsic_dimension",)
+        elif "purity" in result_kind.lower():
             geometry_prefixes = ("neighborhood_purity", "neighborhood_neighbor_share")
         elif "margin" in result_kind.lower():
-            geometry_prefixes = ("class_margin_same_minus_other",)
+            geometry_prefixes = ("class_margin_other_minus_same", "class_margin_same_minus_other")
         if geometry_analysis and metric_family == "Image space metrics":
             geometry_payload = _cached_image_geometry(
                 SIM_FIXED_DATADIR,
@@ -5008,14 +5266,22 @@ elif section_choice == "Data geometry analysis":
                 False,
                 128,
             )
-            _render_geometry_metric_scope_tables(
-                _filter_geometry_payload(geometry_payload, geometry_prefixes),
-                dataset_key=selected_dataset_key,
-                metric_kind=geometry_metric_kind,
-                relation=geometry_relation,
-                key_prefix=f"image_geometry_{dataset_key}_{result_kind}",
-                title=f"Image Space {result_kind}",
-            )
+            if intra_density_analysis or intra_id_analysis:
+                _render_semantic_geometry_tables(
+                    _filter_geometry_payload(geometry_payload, geometry_prefixes),
+                    key_prefix=f"image_geometry_{dataset_key}_{result_kind}",
+                    title=f"Image Space {result_kind}",
+                    dataset_key=selected_dataset_key,
+                )
+            else:
+                _render_geometry_metric_scope_tables(
+                    _filter_geometry_payload(geometry_payload, geometry_prefixes),
+                    dataset_key=selected_dataset_key,
+                    metric_kind=geometry_metric_kind,
+                    relation=geometry_relation,
+                    key_prefix=f"image_geometry_{dataset_key}_{result_kind}",
+                    title=f"Image Space {result_kind}",
+                )
         elif metric_family == "Image space metrics":
             rows = _cached_within_class_diversity(
                 SIM_FIXED_DATADIR,
@@ -5031,10 +5297,17 @@ elif section_choice == "Data geometry analysis":
             if df.empty:
                 st.info("No image-space diversity rows available.")
             else:
+                metric_filter = None
+                if intra_global_analysis:
+                    metric_filter = "Global intra-class spread"
+                elif intra_local_analysis:
+                    metric_filter = "Local intra-class spread"
+                if metric_filter is not None:
+                    df = df[df["metric_label"].astype(str) == metric_filter].copy()
                 if dataset_key == "cifar10-100":
                     _render_pool_intra_diversity(df, key_prefix=f"image_pool_intra_{dataset_key}")
                     df = _cifar10_class_only(df)
-                st.markdown("### Within-Known Intra-Class Diversity")
+                st.markdown(f"### {result_kind}")
                 _render_metric_pivot_table(
                     df,
                     row_col="class_label",
@@ -5050,14 +5323,22 @@ elif section_choice == "Data geometry analysis":
                 128,
                 32,
             )
-            _render_geometry_metric_scope_tables(
-                _filter_geometry_payload(geometry_payload, geometry_prefixes),
-                dataset_key=selected_dataset_key,
-                metric_kind=geometry_metric_kind,
-                relation=geometry_relation,
-                key_prefix=f"dino_geometry_{dataset_key}_{result_kind}",
-                title=f"DINO {result_kind}",
-            )
+            if intra_density_analysis or intra_id_analysis:
+                _render_semantic_geometry_tables(
+                    _filter_geometry_payload(geometry_payload, geometry_prefixes),
+                    key_prefix=f"dino_geometry_{dataset_key}_{result_kind}",
+                    title=f"DINO {result_kind}",
+                    dataset_key=selected_dataset_key,
+                )
+            else:
+                _render_geometry_metric_scope_tables(
+                    _filter_geometry_payload(geometry_payload, geometry_prefixes),
+                    dataset_key=selected_dataset_key,
+                    metric_kind=geometry_metric_kind,
+                    relation=geometry_relation,
+                    key_prefix=f"dino_geometry_{dataset_key}_{result_kind}",
+                    title=f"DINO {result_kind}",
+                )
         elif metric_family == "Pretrained embedding metrics":
             rows = _cached_semantic_within_class(
                 SIM_FIXED_DATADIR,
@@ -5073,10 +5354,17 @@ elif section_choice == "Data geometry analysis":
             if df.empty:
                 st.info("No pretrained embedding rows available.")
             else:
+                metric_filter = None
+                if intra_global_analysis:
+                    metric_filter = "Global intra-class spread"
+                elif intra_local_analysis:
+                    metric_filter = "Local intra-class spread"
+                if metric_filter is not None:
+                    df = df[df["metric_label"].astype(str) == metric_filter].copy()
                 if dataset_key == "cifar10-100":
                     _render_pool_intra_diversity(df, key_prefix=f"dino_pool_intra_{dataset_key}")
                     df = _cifar10_class_only(df)
-                st.markdown("### Within-Known Intra-Class Diversity")
+                st.markdown(f"### {result_kind}")
                 _render_metric_pivot_table(
                     df,
                     row_col="class_label",
@@ -5120,14 +5408,22 @@ elif section_choice == "Data geometry analysis":
                                 filtered = _filter_geometry_payload(payload, geometry_prefixes)
                                 for key in merged:
                                     merged[key].extend(filtered.get(key) or [])
-                        _render_geometry_metric_scope_tables(
-                            merged,
-                            dataset_key=selected_dataset_key,
-                            metric_kind=geometry_metric_kind,
-                            relation=geometry_relation,
-                            key_prefix=f"custom_geometry_{dataset_key}_{model_name}_{result_kind}",
-                            title=f"Custom Penultimate {result_kind}",
-                        )
+                        if intra_density_analysis or intra_id_analysis:
+                            _render_semantic_geometry_tables(
+                                merged,
+                                key_prefix=f"custom_geometry_{dataset_key}_{model_name}_{result_kind}",
+                                title=f"Custom {selected_population_label} Penultimate {result_kind}",
+                                dataset_key=selected_dataset_key,
+                            )
+                        else:
+                            _render_geometry_metric_scope_tables(
+                                merged,
+                                dataset_key=selected_dataset_key,
+                                metric_kind=geometry_metric_kind,
+                                relation=geometry_relation,
+                                key_prefix=f"custom_geometry_{dataset_key}_{model_name}_{result_kind}",
+                                title=f"Custom {selected_population_label} Penultimate {result_kind}",
+                            )
         else:
             custom_runs = _cached_custom_model_runs(CUSTOM_RESULT_ROOT)
             custom_model_opts = _custom_result_model_options(custom_runs)
@@ -5167,6 +5463,13 @@ elif section_choice == "Data geometry analysis":
                         if df.empty:
                             st.info("No custom embedding rows available.")
                         else:
+                            metric_filter = None
+                            if intra_global_analysis:
+                                metric_filter = "Global intra-class spread"
+                            elif intra_local_analysis:
+                                metric_filter = "Local intra-class spread"
+                            if metric_filter is not None:
+                                df = df[df["metric_label"].astype(str) == metric_filter].copy()
                             st.caption("Average scores are shown across the selected model runs.")
                             if dataset_key == "cifar10-100":
                                 _render_pool_intra_diversity(
@@ -5174,7 +5477,7 @@ elif section_choice == "Data geometry analysis":
                                     key_prefix=f"custom_pool_intra_{dataset_key}_{model_name}",
                                 )
                                 df = _cifar10_class_only(df)
-                            st.markdown("### Within-Known Intra-Class Diversity")
+                            st.markdown(f"### {result_kind}")
                             _render_metric_pivot_table(
                                 df.groupby(["class_label", "metric_label"], as_index=False)["value_mean"].mean(),
                                 row_col="class_label",
@@ -5184,7 +5487,11 @@ elif section_choice == "Data geometry analysis":
                             )
     elif result_kind == "Within-known inter-class diversity":
         dataset_key = _known_side_dataset_key(selected_dataset_key)
-        known_side_label = "CIFAR known side (CIFAR-10)" if selected_dataset_key == "cifar10-100" else "MNIST known side (digits)"
+        known_side_label = {
+            "cifar10-100": "CIFAR known side (CIFAR-10)",
+            "mnist-emnist": "MNIST known side (digits)",
+            "imagenet": "ImageNet known side",
+        }.get(selected_dataset_key, f"{selected_dataset_key} known side")
         st.markdown(f"### {known_side_label}")
         st.caption("Anchors and matches stay within the known-side training classes.")
         if metric_family == "Image space metrics":
@@ -5316,7 +5623,7 @@ elif section_choice == "Data geometry analysis":
         dataset_key = _known_unknown_dataset_key(selected_dataset_key)
         st.caption("Known-unknown diversity ranks how close known-side classes are to the selected dataset's unknown-side classes.")
         variant_options = _selected_pool_variants()
-        use_pool_tables = selected_dataset_key == "cifar10-100"
+        use_pool_tables = selected_dataset_key in {"cifar10-100", "imagenet"}
         if metric_family == "Image space metrics":
             inter = _cached_inter_class_image_diversity(
                 SIM_FIXED_DATADIR,
@@ -5358,7 +5665,7 @@ elif section_choice == "Data geometry analysis":
                 for spec, metric_tab in zip(_IMAGE_INTER_METRIC_SPECS, metric_tabs):
                     with metric_tab:
                         closeness_rule = "lower score means closer" if bool(spec.get("lower_is_closer", True)) else "higher score means closer"
-                        st.caption(f"Each row anchors one CIFAR-10 known pool and ranks CIFAR-100 unknown classes; {closeness_rule}.")
+                        st.caption(f"Each row anchors one known pool and ranks unknown classes; {closeness_rule}.")
                         variant_tabs = st.tabs([_pool_variant_label(v) for v in variant_options])
                         for variant, tab in zip(variant_options, variant_tabs):
                             with tab:
@@ -5370,6 +5677,7 @@ elif section_choice == "Data geometry analysis":
                                     n_global_closest=int(n_global_closest),
                                     n_global_furthest=int(n_global_furthest),
                                     sort_mode=str(sort_mode),
+                                    dataset_key=selected_dataset_key,
                                 )
         elif metric_family == "Pretrained embedding metrics":
             inter = _cached_semantic_inter_class(
@@ -5416,7 +5724,7 @@ elif section_choice == "Data geometry analysis":
                 for spec, metric_tab in zip(metric_specs, metric_tabs):
                     with metric_tab:
                         closeness_rule = "lower score means closer" if bool(spec.get("lower_is_closer", True)) else "higher score means closer"
-                        st.caption(f"Each row anchors one CIFAR-10 known pool and ranks CIFAR-100 unknown classes; {closeness_rule}.")
+                        st.caption(f"Each row anchors one known pool and ranks unknown classes; {closeness_rule}.")
                         variant_tabs = st.tabs([_pool_variant_label(v) for v in variant_options])
                         for variant, tab in zip(variant_options, variant_tabs):
                             with tab:
@@ -5429,6 +5737,7 @@ elif section_choice == "Data geometry analysis":
                                     n_global_furthest=int(n_global_furthest),
                                     sort_mode=str(sort_mode),
                                     allow_unknown_head=False,
+                                    dataset_key=selected_dataset_key,
                                 )
         else:
             custom_runs = _cached_custom_model_runs(CUSTOM_RESULT_ROOT)
@@ -5522,7 +5831,7 @@ elif section_choice == "Data geometry analysis":
                         for spec, metric_tab in zip(metric_specs, metric_tabs):
                             with metric_tab:
                                 closeness_rule = "lower score means closer" if bool(spec.get("lower_is_closer", True)) else "higher score means closer"
-                                st.caption(f"Each row anchors one CIFAR-10 known pool and ranks CIFAR-100 unknown classes; {closeness_rule}.")
+                                st.caption(f"Each row anchors one known pool and ranks unknown classes; {closeness_rule}.")
                                 variant_tabs = st.tabs([_pool_variant_label(v) for v in variant_options])
                                 for variant, tab in zip(variant_options, variant_tabs):
                                     with tab:
@@ -5535,6 +5844,7 @@ elif section_choice == "Data geometry analysis":
                                             n_global_furthest=int(n_global_furthest),
                                             sort_mode=str(sort_mode),
                                             allow_unknown_head=selected_population_key in {"negative", "combined"},
+                                            dataset_key=selected_dataset_key,
                                         )
 
 elif section_choice == "Compare class samples":
@@ -5545,12 +5855,16 @@ elif section_choice == "Compare class samples":
     cmp_root = resolve_result_path(SIM_FIXED_DATADIR)
 
     with st.form("compare_classes_form_v2", clear_on_submit=False):
-        family = st.selectbox("Dataset family", ["CIFAR", "MNIST"], key="cmp_family_v2")
+        family = st.selectbox("Dataset family", ["CIFAR", "MNIST", "ImageNet"], key="cmp_family_v2")
         if family == "MNIST":
             mode_options = [
                 "MNIST vs MNIST",
                 "EMNIST letters vs EMNIST letters",
                 "MNIST (left) vs EMNIST letters (right)",
+            ]
+        elif family == "ImageNet":
+            mode_options = [
+                "ImageNet-64 vs ImageNet-64",
             ]
         else:
             mode_options = [
@@ -5566,12 +5880,16 @@ elif section_choice == "Compare class samples":
             "MNIST vs MNIST": "mnist_vs_mnist",
             "EMNIST letters vs EMNIST letters": "emnist_vs_emnist",
             "MNIST (left) vs EMNIST letters (right)": "mnist_vs_emnist",
+            "ImageNet-64 vs ImageNet-64": "imagenet_vs_imagenet",
         }[mode]
         c10_labels, c100_labels = get_compare_options_compare_mode()
         mnist_labels, emnist_labels = get_mnist_compare_options()
+        imagenet_labels = get_imagenet_compare_options()
         col_a, col_b, col_n = st.columns([2, 2, 1])
         with col_a:
-            if mode == "CIFAR-100 vs CIFAR-100":
+            if mode == "ImageNet-64 vs ImageNet-64":
+                left = st.selectbox("Left class", imagenet_labels, key=f"cmp_left_v2_{mode_key}")
+            elif mode == "CIFAR-100 vs CIFAR-100":
                 left = st.selectbox("Left class", c100_labels, key=f"cmp_left_v2_{mode_key}")
             elif mode == "EMNIST letters vs EMNIST letters":
                 left = st.selectbox("Left class", emnist_labels, key=f"cmp_left_v2_{mode_key}")
@@ -5580,7 +5898,9 @@ elif section_choice == "Compare class samples":
             else:
                 left = st.selectbox("Left class", c10_labels, key=f"cmp_left_v2_{mode_key}")
         with col_b:
-            if mode == "CIFAR-100 vs CIFAR-100":
+            if mode == "ImageNet-64 vs ImageNet-64":
+                right = st.selectbox("Right class", imagenet_labels, index=min(1, len(imagenet_labels) - 1), key=f"cmp_right_v2_{mode_key}")
+            elif mode == "CIFAR-100 vs CIFAR-100":
                 right = st.selectbox("Right class", c100_labels, index=min(1, len(c100_labels) - 1), key=f"cmp_right_v2_{mode_key}")
             elif mode == "CIFAR-10 vs CIFAR-10":
                 right = st.selectbox("Right class", c10_labels, index=min(1, len(c10_labels) - 1), key=f"cmp_right_v2_{mode_key}")

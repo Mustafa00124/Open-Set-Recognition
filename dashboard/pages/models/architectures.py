@@ -29,7 +29,7 @@ MODEL_TO_MAIN = {
 }
 
 
-def _build_model_for_summary(model_display_name: str, channels: int, size: int, out_dim: int = 10):
+def _build_model_for_summary(model_display_name: str, channels: int, size: int, out_dim: int = 10, dataset: str = ""):
     """Build a model instance for visualization from the project factory."""
     from main import build_model
 
@@ -38,6 +38,7 @@ def _build_model_for_summary(model_display_name: str, channels: int, size: int, 
 
     args = _Args()
     args.model = MODEL_TO_MAIN.get(str(model_display_name), str(model_display_name))
+    args.dataset = str(dataset or "")
     return build_model(args, channels, size, out_dim)
 
 
@@ -48,6 +49,8 @@ def _channels_size_for_dataset(dataset: str) -> tuple[int, int]:
         return 3, 28
     if dataset == "tiny-imagenet":
         return 3, 32
+    if dataset == "imagenet":
+        return 3, 64
     return 3, 32
 
 
@@ -68,7 +71,7 @@ def render() -> None:
     channels, size = _channels_size_for_dataset(dataset_for_model)
 
     try:
-        model = _build_model_for_summary(model_to_show, channels, size, out_dim=10)
+        model = _build_model_for_summary(model_to_show, channels, size, out_dim=10, dataset=dataset_for_model)
     except Exception as exc:
         st.warning(f"Could not build model: {exc}")
         return

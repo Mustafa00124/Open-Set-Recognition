@@ -1,4 +1,5 @@
 import os
+import json
 import numpy as np
 import torch
 import torch.utils.data as data
@@ -9,6 +10,13 @@ from PIL import Image
 import torchvision
 import logging
 import copy
+from pathlib import Path
+
+from dataloading.imagenet_manifest import (
+    imagenet_classes_for_pool,
+    normalize_imagenet_pool,
+    resolve_imagenet_data_pool,
+)
 
 logging.basicConfig()
 logger = logging.getLogger()
@@ -374,9 +382,147 @@ class TinyImageNet_truncated(Dataset):
         return len(self.data)
 
 
+class ImageNetSubset(Dataset):
+    INDEX_DIRNAME = "indices"
+    CANONICAL_POOL = "canonical"
+    CANONICAL_STORAGE_POOL = "v1000"
+
+    def __init__(self, root, split, pool="v1000", dataidxs=None, transform=None, target_transform=None):
+        self.root = Path(root)
+        self.split = str(split)
+        self.pool = normalize_imagenet_pool(pool)
+        self.transform = transform
+        self.target_transform = target_transform
+        self.dataidxs = None
+        samples, sample_ids = self._load_samples()
+        canonical_row_by_id = self._canonical_train_row_by_id() if self.split == "train" else {}
+        canonical_rows = [canonical_row_by_id.get(sid, -1) for sid in sample_ids]
+        if dataidxs is not None:
+            idx_arr = np.asarray(dataidxs, dtype=np.int64)
+            self.local_dataidxs = idx_arr
+            canonical_rows = [canonical_rows[int(i)] for i in idx_arr]
+            sample_ids = [sample_ids[int(i)] for i in idx_arr]
+            self.dataidxs = idx_arr
+            samples = [samples[int(i)] for i in idx_arr]
+        if self.split == "train":
+            self.dataidxs = np.asarray(canonical_rows, dtype=np.int64)
+        self.samples = samples
+        self.sample_ids = list(sample_ids)
+        self.canonical_indices = np.asarray(canonical_rows, dtype=np.int64)
+        self.data = samples
+        self.target = np.asarray([target for _path, target in samples], dtype=np.int64)
+        self.targets = self.target.tolist()
+
+    def _index_path(self, pool: str) -> Path:
+        return self.root / self.INDEX_DIRNAME / f"{pool}.json"
+
+    def _storage_root(self) -> Path:
+        return self.root / self.CANONICAL_STORAGE_POOL
+
+    def _load_index_entries(self, pool: str, split: str) -> list[dict] | None:
+        path = self._index_path(pool)
+        if not path.is_file():
+            return None
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        entries = (payload.get("splits") or {}).get(split)
+        if entries is None:
+            raise ValueError(f"ImageNet index {path} is missing split {split!r}")
+        return list(entries)
+
+    @staticmethod
+    def _class_id_from_folder(folder_name: str) -> int | None:
+        try:
+            return int(str(folder_name).split("_", 1)[0])
+        except ValueError:
+            return None
+
+    def _scan_storage_split(self, split: str) -> tuple[list[tuple[str, int]], list[str]]:
+        split_dir = self._storage_root() / split
+        if not split_dir.is_dir():
+            raise FileNotFoundError(
+                f"ImageNet canonical split not found: {split_dir}. "
+                "Run scripts/prepare_imagenet_subset.py or scripts/migrate_imagenet_canonical.py first."
+            )
+        samples: list[tuple[str, int]] = []
+        sample_ids: list[str] = []
+        for folder in sorted(split_dir.iterdir()):
+            if not folder.is_dir():
+                continue
+            class_id = self._class_id_from_folder(folder.name)
+            if class_id is None:
+                continue
+            for path in sorted(folder.iterdir()):
+                if path.is_file() and path.suffix.lower() in IMG_EXTENSIONS:
+                    rel = f"{split}/{folder.name}/{path.name}"
+                    samples.append((str(path), int(class_id)))
+                    sample_ids.append(rel)
+        return samples, sample_ids
+
+    def _load_samples(self) -> tuple[list[tuple[str, int]], list[str]]:
+        if self.pool == self.CANONICAL_POOL:
+            return self._scan_storage_split(self.split)
+        entries = self._load_index_entries(self.pool, self.split)
+        if entries is None:
+            split_dir = self.root / self.pool / self.split
+            if not split_dir.is_dir():
+                raise FileNotFoundError(
+                    f"ImageNet subset split not found: {split_dir}. "
+                    "Run scripts/prepare_imagenet_subset.py first."
+                )
+            samples: list[tuple[str, int]] = []
+            sample_ids: list[str] = []
+            folder_to_id = {spec.folder: int(spec.class_id) for spec in imagenet_classes_for_pool(self.pool)}
+            for folder in sorted(split_dir.iterdir()):
+                if not folder.is_dir():
+                    continue
+                class_id = folder_to_id.get(folder.name)
+                if class_id is None:
+                    class_id = self._class_id_from_folder(folder.name)
+                    if class_id is None:
+                        continue
+                for path in sorted(folder.iterdir()):
+                    if path.is_file() and path.suffix.lower() in IMG_EXTENSIONS:
+                        rel = f"{self.split}/{folder.name}/{path.name}"
+                        samples.append((str(path), int(class_id)))
+                        sample_ids.append(rel)
+            return samples, sample_ids
+        samples = []
+        sample_ids = []
+        for entry in entries:
+            rel = str(entry["sample_id"]).replace("\\", "/")
+            path = self._storage_root() / rel
+            if not path.is_file():
+                raise FileNotFoundError(f"ImageNet canonical sample not found for {self.pool}: {path}")
+            class_id = int(entry.get("class_id", self._class_id_from_folder(Path(rel).parent.name)))
+            samples.append((str(path), class_id))
+            sample_ids.append(rel)
+        return samples, sample_ids
+
+    def _canonical_train_row_by_id(self) -> dict[str, int]:
+        entries = self._load_index_entries(self.CANONICAL_POOL, "train")
+        if entries is not None:
+            return {str(entry["sample_id"]).replace("\\", "/"): i for i, entry in enumerate(entries)}
+        _samples, sample_ids = self._scan_storage_split("train")
+        return {sid: i for i, sid in enumerate(sample_ids)}
+
+    def __getitem__(self, index):
+        img_path, target = self.samples[index]
+        img = Image.open(img_path).convert("RGB")
+        if self.transform is not None:
+            img = self.transform(img)
+        if self.target_transform is not None:
+            target = self.target_transform(target)
+        return img, target
+
+    def __len__(self):
+        return len(self.samples)
+
+
 def _image_size_for_dataset(dataset):
     if dataset in ('svhn', 'cifar10', 'cifar100', 'cifar10-100', 'cifar10+cifar100', 'tiny-imagenet'):
         return 32
+    if dataset == 'imagenet':
+        return 64
     if dataset in ('mnist', 'mnist-emnist', 'mnist+emnist', 'emnist', 'fashion-mnist'):
         return 28
     return 32
@@ -475,6 +621,8 @@ def num_classes_total_for_dataset(dataset: str) -> int:
         return 36
     if d == "tiny-imagenet":
         return 200
+    if d == "imagenet":
+        return 110
     raise ValueError(f"Unknown dataset for num_classes_total: {dataset}")
 
 
@@ -564,8 +712,9 @@ def get_osr_centralized_loaders(dataset, datadir, known_classes, train_bs, test_
     tooling, where one model is trained over all classes so CIFAR-10 and CIFAR-100 embeddings can be
     compared in a shared feature space.
     For ``cifar10-100``: train on CIFAR-10 (``known_classes`` are CIFAR-10 ids 0..9); test is
-    CIFAR-10 test (labels 0..9, CIFAR-10 normalization) concatenated with all CIFAR-100 test samples
-    (labels shifted by +10, CIFAR-100 normalization).
+    selected known-class CIFAR-10 test samples concatenated with all CIFAR-100 test samples
+    (labels shifted by +10). Held-out CIFAR-10 classes are excluded. ``mnist-emnist`` follows the
+    same protocol: selected known MNIST digits plus all EMNIST letters, excluding held-out digits.
     known_classes: list of original class indices (e.g. [0,1,2,3,4] for first 5 classes).
     Train labels are remapped to 0..len(known_classes)-1. Test labels stay original for evaluation.
     positive_aug: optional transform type for positive (known) samples from methods.augmentations.goodclosedset.get_transform.
@@ -824,6 +973,28 @@ def get_osr_centralized_loaders(dataset, datadir, known_classes, train_bs, test_
                 transforms.Normalize(mean=[0.4802, 0.4481, 0.3975], std=[0.2302, 0.2265, 0.2262])
             ])
         X_train, y_train, X_test, y_test, _, _ = load_tiny_imagenet_data(datadir)
+    elif dataset == 'imagenet':
+        dl_obj = ImageNetSubset
+        imagenet_pool = resolve_imagenet_data_pool(
+            getattr(args, "pool", "v1000") if args is not None else "v1000",
+            getattr(args, "pool_version", None) if args is not None else None,
+        )
+        if transform_train is None:
+            transform_train = transforms.Compose([
+                transforms.Resize((64, 64), interpolation=transforms.InterpolationMode.BILINEAR),
+                transforms.ToTensor(),
+                transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+            ])
+            transform_test = transforms.Compose([
+                transforms.Resize((64, 64), interpolation=transforms.InterpolationMode.BILINEAR),
+                transforms.ToTensor(),
+                transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+            ])
+        imagenet_root = os.path.join(datadir, "imagenet")
+        train_probe = ImageNetSubset(imagenet_root, split="train", pool=imagenet_pool)
+        test_probe = ImageNetSubset(imagenet_root, split="test", pool=imagenet_pool)
+        y_train = train_probe.target
+        y_test = test_probe.target
     else:
         raise ValueError(f"Unsupported dataset for OSR: {dataset}")
 
@@ -984,6 +1155,7 @@ def get_osr_centralized_loaders(dataset, datadir, known_classes, train_bs, test_
             train_idxs = np.asarray(sorted(limited), dtype=np.int64)
 
     if dataset == 'cifar10-100':
+        source_test_idxs = np.flatnonzero(np.isin(np.asarray(y_test), np.asarray(known_classes))).astype(np.int64)
         train_ds = CIFAR10_truncated(
             datadir,
             dataidxs=train_idxs,
@@ -994,7 +1166,7 @@ def get_osr_centralized_loaders(dataset, datadir, known_classes, train_bs, test_
         )
         ds10_test = CIFAR10_truncated(
             datadir,
-            dataidxs=None,
+            dataidxs=source_test_idxs,
             train=False,
             transform=transform_test10,
             target_transform=None,
@@ -1011,6 +1183,7 @@ def get_osr_centralized_loaders(dataset, datadir, known_classes, train_bs, test_
         )
         test_ds = ConcatDataset([ds10_test, ds100_test])
     elif dataset == 'mnist-emnist':
+        source_test_idxs = np.flatnonzero(np.isin(np.asarray(y_test), np.asarray(known_classes))).astype(np.int64)
         train_ds = MNIST_truncated(
             datadir,
             dataidxs=train_idxs,
@@ -1021,7 +1194,7 @@ def get_osr_centralized_loaders(dataset, datadir, known_classes, train_bs, test_
         )
         ds_mnist_test = MNIST_truncated(
             datadir,
-            dataidxs=None,
+            dataidxs=source_test_idxs,
             train=False,
             transform=transform_test_mnist,
             target_transform=None,
@@ -1041,6 +1214,28 @@ def get_osr_centralized_loaders(dataset, datadir, known_classes, train_bs, test_
         train_ds = dl_obj(tiny_imagenet_path, dataidxs=train_idxs, train=True, transform=transform_train,
                           target_transform=target_transform_train)
         test_ds = dl_obj(tiny_imagenet_path, dataidxs=None, train=False, transform=transform_test)
+    elif dataset == 'imagenet':
+        imagenet_path = os.path.join(datadir, "imagenet")
+        imagenet_pool = resolve_imagenet_data_pool(
+            getattr(args, "pool", "v1000") if args is not None else "v1000",
+            getattr(args, "pool_version", None) if args is not None else None,
+        )
+        train_ds = ImageNetSubset(
+            imagenet_path,
+            split="train",
+            pool=imagenet_pool,
+            dataidxs=train_idxs,
+            transform=transform_train,
+            target_transform=target_transform_train,
+        )
+        test_ds = ImageNetSubset(
+            imagenet_path,
+            split="test",
+            pool=imagenet_pool,
+            dataidxs=None,
+            transform=transform_test,
+            target_transform=None,
+        )
     elif dataset in ('cifar10+cifar100', 'mnist+emnist'):
         pass
     else:

@@ -52,14 +52,7 @@ def render(ctx):
             st.session_state["config_sampling_mode_list"] = ["uniform"]
         workspace_cfg = WORKSPACE_CONFIGS[selected_workspace]
         available_methods = workspace_cfg["available_methods"]
-        methods_state_key = f"config_selected_methods_{selected_workspace}"
-        if methods_state_key not in st.session_state:
-            st.session_state[methods_state_key] = list(workspace_cfg.get("default_methods") or [])
-        else:
-            valid = set(available_methods)
-            sel = [m for m in st.session_state[methods_state_key] if m in valid]
-            if sel != st.session_state[methods_state_key] or not sel:
-                st.session_state[methods_state_key] = sel if sel else list(workspace_cfg.get("default_methods") or [])
+        base_methods_state_key = f"config_selected_methods_{selected_workspace}"
 
         # Top row: short name | Save toggle | Queue (single-select: local + cloud)
         config_slots = _ensure_fixed_queues()
@@ -92,7 +85,7 @@ def render(ctx):
                 help="Save metrics, graphs, and confusion matrices under the active workspace result directory.",
             )
             config_save_classifier = st.checkbox("Save classifier", value=True, key="config_save_classifier", help="When saving results, also save model weights.")
-        st.write("**Qeues**")
+        st.write("**Queues**")
         st.caption("Choose where this sweep will be appended.")
         if queue_options:
             existing_sel = st.session_state.get("config_add_to_queue")
@@ -121,8 +114,8 @@ def render(ctx):
                     row-gap: 0.25rem;
                 }
                 div[data-testid="stRadio"] div[role="radiogroup"] > label {
-                    width: 25%;
-                    min-width: max-content !important;
+                    flex: 0 0 calc((100% - 2.25rem) / 4);
+                    min-width: 0 !important;
                     max-width: none !important;
                     margin-right: 0;
                     white-space: nowrap !important;
@@ -138,7 +131,7 @@ def render(ctx):
                 unsafe_allow_html=True,
             )
             selected_label = st.radio(
-                "Qeues",
+                "Queues",
                 options=option_labels,
                 index=selected_index,
                 key="config_add_to_queue_label",
@@ -241,15 +234,25 @@ def render(ctx):
 
         st.session_state["config_dataset_scale"] = "large"
         selected_scale = "large"
-        st.caption("Datasets: CIFAR-10 -> CIFAR-100 and MNIST -> EMNIST letters.")
+        st.caption("Datasets: CIFAR-10 -> CIFAR-100, MNIST -> EMNIST letters, and ImageNet-64.")
         visible_datasets = (
             SMALL_DATASETS
             if selected_scale == "small"
             else (HP_LARGE_DATASETS if selected_workspace == "hp_ablation" else LARGE_DATASETS)
         )
         default_datasets = ["cifar10-100"]
-        if not any(ds in visible_datasets for ds in st.session_state.get("config_selected_datasets", [])):
-            st.session_state["config_selected_datasets"] = list(default_datasets)
+        visible_dataset_list = list(visible_datasets)
+        existing_single_dataset = st.session_state.get("config_selected_dataset")
+        selected_dataset = existing_single_dataset if existing_single_dataset in visible_dataset_list else None
+        if selected_dataset is None:
+            selected_dataset = next(
+                (ds for ds in st.session_state.get("config_selected_datasets", []) if ds in visible_dataset_list),
+                default_datasets[0],
+            )
+        if selected_dataset not in visible_dataset_list:
+            selected_dataset = visible_dataset_list[0]
+        st.session_state["config_selected_dataset"] = selected_dataset
+        st.session_state["config_selected_datasets"] = [selected_dataset]
         # Main / HP / ablation workspaces all write to the large hybrid result trees.
         if selected_workspace == "main_experiments":
             config_result_dir = "results/main_experiments/large"
@@ -260,33 +263,58 @@ def render(ctx):
         elif selected_workspace == "positive_ablation":
             config_result_dir = "results/positive_ablation/large"
 
-        # Dataset: st.pills when available (same look as Results & Analytics); else primary/secondary buttons
+        # Dataset: single-select because each large family has different conditional controls.
         if _HAS_ST_PILLS:
-            _home_clamp_multi_pills("config_selected_datasets", visible_datasets, default_datasets)
-            st.pills(
+            picked_dataset = st.pills(
                 "Dataset",
-                options=list(visible_datasets),
-                selection_mode="multi",
-                key="config_selected_datasets",
+                options=visible_dataset_list,
+                selection_mode="single",
+                key="config_selected_dataset",
                 format_func=lambda x: DATASET_DISPLAY_NAMES.get(x, str(x)).strip(),
             )
+            if picked_dataset not in visible_dataset_list:
+                picked_dataset = selected_dataset
+            st.session_state["config_selected_datasets"] = [picked_dataset]
         else:
             st.write("**Dataset**")
-            ds_cols = st.columns(len(visible_datasets))
-            for idx, d in enumerate(visible_datasets):
+            ds_cols = st.columns(len(visible_dataset_list))
+            for idx, d in enumerate(visible_dataset_list):
                 with ds_cols[idx]:
                     label = DATASET_DISPLAY_NAMES.get(d, d).strip()
-                    selected = d in st.session_state["config_selected_datasets"]
+                    selected = d == st.session_state["config_selected_dataset"]
                     if st.button(label, key=f"pill_ds_{d}", type="primary" if selected else "secondary", help=d):
-                        sel = list(st.session_state["config_selected_datasets"])
-                        if d in sel:
-                            sel.remove(d)
-                        else:
-                            sel.append(d)
-                        st.session_state["config_selected_datasets"] = sel
+                        st.session_state["config_selected_dataset"] = d
+                        st.session_state["config_selected_datasets"] = [d]
                         st.rerun()
         _ds_sel = st.session_state["config_selected_datasets"]
         st.caption(f"Selected: {', '.join(DATASET_DISPLAY_NAMES.get(d, d).strip() for d in _ds_sel) or 'none'}")
+        selected_dataset_for_defaults = str((_ds_sel or [""])[0]).lower()
+        if st.session_state.get("config_defaults_applied_dataset") != selected_dataset_for_defaults:
+            st.session_state["config_defaults_applied_dataset"] = selected_dataset_for_defaults
+            if selected_dataset_for_defaults in {"mnist", "mnist-emnist", "emnist"}:
+                st.session_state["config_model_selected"] = ["SimpleCNN4", "VGG11BN", "ResNet18Custom"]
+                st.session_state["config_epochs_fixed_selected"] = [20]
+                st.session_state["config_epochs_custom_enabled"] = False
+                st.session_state["config_epochs_custom_values"] = []
+                st.session_state["config_epochs_list"] = [20]
+                st.session_state["config_lr_fixed_selected"] = [0.001]
+                st.session_state["config_lr_custom_enabled"] = False
+                st.session_state["config_lr_custom_values"] = []
+                st.session_state["config_lr_list"] = [0.001]
+                st.session_state["config_optimizer_selected"] = ["sgd"]
+                st.session_state["config_momentum_selected"] = [0.9]
+            elif selected_dataset_for_defaults == "imagenet":
+                st.session_state["config_model_selected"] = ["SimpleCNN4ImageNet"]
+                st.session_state["config_epochs_fixed_selected"] = [100]
+                st.session_state["config_epochs_custom_enabled"] = False
+                st.session_state["config_epochs_custom_values"] = []
+                st.session_state["config_epochs_list"] = [100]
+                st.session_state["config_lr_fixed_selected"] = [0.05]
+                st.session_state["config_lr_custom_enabled"] = False
+                st.session_state["config_lr_custom_values"] = []
+                st.session_state["config_lr_list"] = [0.05]
+                st.session_state["config_optimizer_selected"] = ["sgd"]
+                st.session_state["config_momentum_selected"] = [0.9]
 
         # Known classes: explicit curated pools for the two hybrid datasets.
         kc_list = st.session_state["config_known_classes_list"]
@@ -299,6 +327,7 @@ def render(ctx):
                 for dataset_key, state_key, default_pools in (
                     ("cifar10-100", "config_large_pools_c10", ["a"]),
                     ("mnist-emnist", "config_large_pools_mnist", ["a"]),
+                    ("imagenet", "config_large_pools_imagenet", ["a"]),
                 ):
                     if dataset_key not in selected_datasets_for_known:
                         st.session_state[state_key] = []
@@ -317,6 +346,7 @@ def render(ctx):
                 for dataset_key, state_key, default_pools in (
                     ("cifar10-100", "config_large_pools_c10", ["a"]),
                     ("mnist-emnist", "config_large_pools_mnist", ["a"]),
+                    ("imagenet", "config_large_pools_imagenet", ["a"]),
                 ):
                     if dataset_key not in selected_datasets_for_known:
                         st.session_state[state_key] = []
@@ -347,21 +377,23 @@ def render(ctx):
                                 st.rerun()
                     st.session_state[state_key] = [p for p in pool_options if p in current_pools]
             st.caption("Variant")
+            _variant_options = list(IMAGENET_VARIANT_OPTIONS) if selected_dataset_for_defaults == "imagenet" else list(LARGE_VARIANT_OPTIONS)
+            _variant_default = ["v1000"] if selected_dataset_for_defaults == "imagenet" else ["1"]
             if _HAS_ST_PILLS:
-                _home_clamp_multi_pills("config_large_variants", list(LARGE_VARIANT_OPTIONS), ["1"])
+                _home_clamp_multi_pills("config_large_variants", _variant_options, _variant_default)
                 st.pills(
                     "Variant",
-                    options=list(LARGE_VARIANT_OPTIONS),
+                    options=_variant_options,
                     selection_mode="multi",
                     key="config_large_variants",
                     format_func=lambda x: LARGE_VARIANT_LABELS.get(x, x),
                 )
             else:
-                current_variants = [v for v in st.session_state.get("config_large_variants", ["1"]) if v in LARGE_VARIANT_OPTIONS]
+                current_variants = [v for v in st.session_state.get("config_large_variants", _variant_default) if v in _variant_options]
                 if not current_variants:
-                    current_variants = ["1"]
-                cols = st.columns(len(LARGE_VARIANT_OPTIONS))
-                for idx, variant in enumerate(LARGE_VARIANT_OPTIONS):
+                    current_variants = list(_variant_default)
+                cols = st.columns(len(_variant_options))
+                for idx, variant in enumerate(_variant_options):
                     with cols[idx % len(cols)]:
                         is_selected = variant in current_variants
                         if st.button(
@@ -375,18 +407,19 @@ def render(ctx):
                             else:
                                 current_variants.append(variant)
                             if not current_variants:
-                                current_variants = ["1"]
-                            st.session_state["config_large_variants"] = [v for v in LARGE_VARIANT_OPTIONS if v in current_variants]
+                                current_variants = list(_variant_default)
+                            st.session_state["config_large_variants"] = [v for v in _variant_options if v in current_variants]
                             st.rerun()
-                st.session_state["config_large_variants"] = [v for v in LARGE_VARIANT_OPTIONS if v in current_variants]
+                st.session_state["config_large_variants"] = [v for v in _variant_options if v in current_variants]
             for dataset_key, state_key in (
                 ("cifar10-100", "config_large_pools_c10"),
                 ("mnist-emnist", "config_large_pools_mnist"),
+                ("imagenet", "config_large_pools_imagenet"),
             ):
                 if dataset_key not in selected_datasets_for_known:
                     continue
                 for pool_key in st.session_state.get(state_key, []):
-                    variant_iter = ["1"] if dataset_key == "cifar10+cifar100" else st.session_state.get("config_large_variants", ["1"])
+                    variant_iter = ["1"] if dataset_key == "cifar10+cifar100" else st.session_state.get("config_large_variants", _variant_default)
                     for variant in variant_iter:
                         preset_id = _large_preset_id(dataset_key, pool_key, variant)
                         if preset_id in LARGE_EXPERIMENT_PRESETS:
@@ -409,6 +442,7 @@ def render(ctx):
             st.session_state["config_large_pools_c10c100"] = []
             st.session_state["config_large_pools_tiny"] = []
             st.session_state["config_large_pools_mnist"] = []
+            st.session_state["config_large_pools_imagenet"] = []
             st.session_state["config_large_variants"] = ["1"]
             # Keep small-dataset known preset defaults sane when moving from large -> small.
             if not any("/" in str(x) and "_known" in str(x) for x in kc_list):
@@ -543,18 +577,57 @@ def render(ctx):
                         if preview_parts:
                             st.caption(f"{_known_preset_label(token)} â†’ {' | '.join(preview_parts)}")
 
+        _selected_dataset_keys = set(str(d).lower() for d in st.session_state.get("config_selected_datasets", []))
+        _mnist_family_selected = bool(_selected_dataset_keys) and _selected_dataset_keys.issubset(
+            {"mnist", "mnist-emnist", "emnist", "fashion-mnist"}
+        )
+        methods_family_key = "mnist" if (
+            selected_workspace in {"negative_ablation", "positive_ablation"} and _mnist_family_selected
+        ) else "default"
+        methods_state_key = f"{base_methods_state_key}_{methods_family_key}"
+        if selected_workspace == "negative_ablation" and _mnist_family_selected:
+            from methods.negative_ablation import MNIST_NEGATIVE_ABLATION_METHODS
+
+            available_methods = list(MNIST_NEGATIVE_ABLATION_METHODS)
+        elif selected_workspace == "positive_ablation" and _mnist_family_selected:
+            from methods.positive_ablation import MNIST_POSITIVE_ABLATION_METHODS
+
+            available_methods = list(MNIST_POSITIVE_ABLATION_METHODS)
+        valid = set(available_methods)
+        current_methods = [m for m in st.session_state.get(methods_state_key, []) if m in valid]
+        if not current_methods:
+            current_methods = [m for m in (workspace_cfg.get("default_methods") or []) if m in valid]
+        if not current_methods and selected_workspace == "negative_ablation" and _mnist_family_selected:
+            current_methods = [m for m in ("Basic", "n_shuffle") if m in valid]
+        if not current_methods and selected_workspace == "positive_ablation" and _mnist_family_selected:
+            current_methods = [m for m in ("Basic", "p_legacy", "p_ra", "p_duplicate") if m in valid]
+        if not current_methods and available_methods:
+            current_methods = [available_methods[0]]
+        st.session_state[methods_state_key] = current_methods
+
         if _HAS_ST_PILLS:
+            methods_widget_key = f"{methods_state_key}_widget"
+            widget_current = st.session_state.get(methods_widget_key)
+            if isinstance(widget_current, str):
+                widget_current = [widget_current]
+            if not isinstance(widget_current, list):
+                widget_current = current_methods
+            widget_current = [m for m in widget_current if m in valid]
+            if not widget_current:
+                widget_current = current_methods
+            st.session_state[methods_widget_key] = widget_current
             _home_clamp_multi_pills(
-                methods_state_key,
+                methods_widget_key,
                 available_methods,
-                list(workspace_cfg.get("default_methods") or []),
+                current_methods,
             )
-            st.pills(
+            selected_methods = st.pills(
                 "Method",
                 options=list(available_methods),
                 selection_mode="multi",
-                key=methods_state_key,
+                key=methods_widget_key,
             )
+            st.session_state[methods_state_key] = list(selected_methods or [])
         else:
             st.write("**Method**")
             n_method_cols = 4
@@ -577,9 +650,17 @@ def render(ctx):
                         st.rerun()
         st.caption(f"Selected: {', '.join(st.session_state[methods_state_key]) or 'none'}")
 
-        # Model (architecture) pills - from models.py
-        AVAILABLE_MODELS = [
-            "SimpleCNN", "SimpleCNN2", "SimpleCNN3", "SimpleCNN4", "SimpleCNN5",
+        # Model (architecture) pills - SCNN-64 variants are ImageNet-only
+        # replacements for the normal SCNN family.
+        _base_scnn_models = ["SimpleCNN", "SimpleCNN2", "SimpleCNN3", "SimpleCNN4", "SimpleCNN5"]
+        _imagenet_scnn_models = [
+            "SimpleCNNImageNet",
+            "SimpleCNN2ImageNet",
+            "SimpleCNN3ImageNet",
+            "SimpleCNN4ImageNet",
+            "SimpleCNN5ImageNet",
+        ]
+        _shared_models = [
             "VGG11BN",
             "VGG13BN",
             "VGG16BN",
@@ -587,10 +668,23 @@ def render(ctx):
             "ResNet34Custom",
             "ResNet50Custom",
         ]
+        AVAILABLE_MODELS = (
+            _imagenet_scnn_models + _shared_models
+            if selected_dataset_for_defaults == "imagenet"
+            else _base_scnn_models + _shared_models
+        )
         if "config_model_selected" not in st.session_state:
             st.session_state["config_model_selected"] = ["SimpleCNN2"]
+        current_model_selection = [m for m in st.session_state.get("config_model_selected", []) if m in AVAILABLE_MODELS]
+        if not current_model_selection:
+            current_model_selection = ["SimpleCNN4ImageNet"] if selected_dataset_for_defaults == "imagenet" else ["SimpleCNN2"]
+        st.session_state["config_model_selected"] = current_model_selection
         if _HAS_ST_PILLS:
-            _home_clamp_multi_pills("config_model_selected", AVAILABLE_MODELS, ["SimpleCNN2"])
+            _home_clamp_multi_pills(
+                "config_model_selected",
+                AVAILABLE_MODELS,
+                ["SimpleCNN4ImageNet"] if selected_dataset_for_defaults == "imagenet" else ["SimpleCNN2"],
+            )
             st.pills(
                 "Model",
                 options=list(AVAILABLE_MODELS),
@@ -620,16 +714,16 @@ def render(ctx):
         _mod_sel = st.session_state.get("config_model_selected", ["SimpleCNN2"])
         st.caption(f"Selected: {', '.join(MODEL_DISPLAY_NAMES.get(m, m) for m in _mod_sel) or 'none'}")
 
-        # Epochs: quick pills (20, 100) + optional custom entry
+        # Epochs: quick pills (20, 100, 200) + optional custom entry
         if "config_epochs_fixed_selected" not in st.session_state:
             existing_epochs = [int(x) for x in st.session_state.get("config_epochs_list", MAIN_DEFAULT_EPOCHS)]
-            st.session_state["config_epochs_fixed_selected"] = [e for e in existing_epochs if e in [1, 20, 100]]
+            st.session_state["config_epochs_fixed_selected"] = [e for e in existing_epochs if e in [1, 20, 100, 200]]
         if "config_epochs_custom_enabled" not in st.session_state:
-            st.session_state["config_epochs_custom_enabled"] = any(int(x) not in [1, 20, 100] for x in st.session_state.get("config_epochs_list", MAIN_DEFAULT_EPOCHS))
+            st.session_state["config_epochs_custom_enabled"] = any(int(x) not in [1, 20, 100, 200] for x in st.session_state.get("config_epochs_list", MAIN_DEFAULT_EPOCHS))
         if "config_epochs_custom_values" not in st.session_state:
-            st.session_state["config_epochs_custom_values"] = [int(x) for x in st.session_state.get("config_epochs_list", MAIN_DEFAULT_EPOCHS) if int(x) not in [1, 20, 100]]
+            st.session_state["config_epochs_custom_values"] = [int(x) for x in st.session_state.get("config_epochs_list", MAIN_DEFAULT_EPOCHS) if int(x) not in [1, 20, 100, 200]]
 
-        _EPOCH_PRESETS = [1, 20, 100]
+        _EPOCH_PRESETS = [1, 20, 100, 200]
         if _HAS_ST_PILLS:
             _home_clamp_multi_pills_ordered("config_epochs_fixed_selected", _EPOCH_PRESETS, MAIN_DEFAULT_EPOCHS)
             st.pills(

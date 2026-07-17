@@ -184,6 +184,7 @@ def _batch_xy(batch):
 
 
 def _softmax(x, axis=1):
+    """Compute a numerically stable NumPy softmax along one axis."""
     x = np.asarray(x, dtype=np.float64)
     x = x - np.max(x, axis=axis, keepdims=True)
     exp_x = np.exp(x)
@@ -191,6 +192,7 @@ def _softmax(x, axis=1):
 
 
 def _logsumexp(x, axis=1):
+    """Compute a numerically stable NumPy log-sum-exp along one axis."""
     x = np.asarray(x, dtype=np.float64)
     m = np.max(x, axis=axis, keepdims=True)
     return np.squeeze(m, axis=axis) + np.log(np.sum(np.exp(x - m), axis=axis))

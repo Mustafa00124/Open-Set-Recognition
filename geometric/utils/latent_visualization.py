@@ -32,7 +32,7 @@ from sklearn.decomposition import PCA
 
 from dataloading.dataloader import get_osr_centralized_loaders
 from methods.algorithms import parse_negative_method, build_negative_generator
-from geometric.analysis import collect_embeddings
+from geometric.learned_metrics import collect_embeddings
 from main import parse_method, build_model as main_build_model
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -97,6 +97,8 @@ def get_args():
 def _num_classes_total(dataset):
     if dataset == 'tiny-imagenet':
         return 200
+    if dataset == 'imagenet':
+        return 110
     if dataset == 'cifar100':
         return 100
     return 10  # includes cifar10, cifar10-100, mnist, …
@@ -122,22 +124,17 @@ def _parse_known_classes(known_str, num_known, num_classes_total):
 
 
 def _resolve_base_dir(result_dir, method, dataset, known_classes, model, optimizer, epochs, seed):
-    """
-    Return (base_dir, path_method_used, known_rel) where model_weights/model_seed_<seed>.pt exists.
-
-    Tries ``iter_known_rel_paths_for_results`` (new ``N_known/variantX`` first, then legacy
-    ``.../Known_*``) per study.known_layouts.
-    """
-    from study.known_layouts import iter_known_rel_paths_for_results
+    """Return the canonical saved-run directory containing a requested checkpoint."""
+    from study.known_layouts import get_known_path_parts
 
     result_path = Path(result_dir)
-    for known_rel in iter_known_rel_paths_for_results(dataset, known_classes):
-        sub = f"{dataset}/{known_rel}/{model}/{optimizer}/epochs_{epochs}"
-        for path_method in [method, f"{method}_kplus1"]:
-            base = result_path / path_method / sub
-            model_path = base / "model_weights" / f"model_seed_{seed}.pt"
-            if model_path.exists():
-                return base, path_method, known_rel
+    known_rel = "/".join(get_known_path_parts(dataset, known_classes))
+    sub = f"{dataset}/{known_rel}/{model}/{optimizer}/epochs_{epochs}"
+    for path_method in [method, f"{method}_kplus1"]:
+        base = result_path / path_method / sub
+        model_path = base / "model_weights" / f"model_seed_{seed}.pt"
+        if model_path.exists():
+            return base, path_method, known_rel
     return None, None, None
 
 
@@ -357,6 +354,7 @@ def main():
         (3, 32) if args.dataset in ['svhn', 'cifar10', 'cifar10-100', 'cifar100']
         else (3, 28) if args.dataset in ['mnist', 'mnist-emnist', 'fashion-mnist']
         else (3, 32) if args.dataset == 'tiny-imagenet'
+        else (3, 128) if args.dataset == 'imagenet'
         else (3, 224)
     )
     args_for_build = argparse.Namespace(
